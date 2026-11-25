@@ -595,7 +595,8 @@ INDEX_HTML = r"""<!DOCTYPE html>
     select, input[type="text"], input[type="number"] { padding: 6px 9px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 13px; font-family: inherit; }
     input[type="number"] { width: 88px; font-family: Consolas, monospace; }
     button { cursor: pointer; border: 1px solid #cbd5e1; background: #fff; color: #1c2834; padding: 5px 11px; border-radius: 6px; font-size: 12px; transition: all .15s; }
-    button:hover { border-color: var(--blue); color: var(--blue); }
+    button:hover:not(:disabled) { border-color: var(--blue); color: var(--blue); }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
     button.primary { background: var(--blue); color: #fff; border-color: var(--blue); font-weight: 600; }
     button.primary:hover { opacity: 0.92; color: #fff; }
     button.teal { background: var(--teal); color: #fff; border-color: var(--teal); font-weight: 600; }
@@ -721,6 +722,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
           <button id="zoomOutBtn" title="缩小">➖</button>
           <span id="zoomLabel" style="font-size:12px;font-family:Consolas,monospace;min-width:38px;text-align:center;">100%</span>
           <button id="zoomInBtn" title="放大">➕</button>
+          <button id="undoCanvasBtn" disabled title="暂无可回退的画布修改 (快捷键 Ctrl+Z)">↩️ 回退</button>
           <button id="resetLayoutBtn" title="重新自动网格排布节点">📐 自动排布</button>
           <button id="toggleBuilderBtn" class="active">🛠️ 网络搭建工具栏</button>
           <button id="exportTopoBtn" title="将当前 netns / veth / LAG / Bridge / IP / 路由导出为可重放 Shell 脚本">💾 导出拓扑 .sh</button>
@@ -1605,10 +1607,13 @@ INDEX_HTML = r"""<!DOCTYPE html>
 
   // ==================== 实时拓扑渲染与在线网络搭建 ====================
   const POS_STORAGE_KEY = "sonic_workbench_node_pos_v1";
+  const UNDO_STORAGE_KEY = "sonic_workbench_canvas_undo_v1";
+  const MAX_CANVAS_UNDO = 30;
   let topoData = { nodes: [], links: [] };
   let prevTopoStats = {}; // {"node/ifname": {tx, rx, ts}}
   let liveLinkPps = {};   // {"node/ifname": pps}
   let nodePositions = {}; // {"nodeId": {x, y}}
+  let canvasUndoStack = []; // [{positions, view, label}]
   let viewTransform = { x: 0, y: 0, scale: 1 };
   let hasInitialFit = false;
   let selectedTopoIface = ""; // "scope/ifname"
@@ -1620,8 +1625,52 @@ INDEX_HTML = r"""<!DOCTYPE html>
     if (savedPos) nodePositions = JSON.parse(savedPos) || {};
   } catch (_) {}
 
+  try {
+    const savedUndo = sessionStorage.getItem(UNDO_STORAGE_KEY);
+    if (savedUndo) canvasUndoStack = JSON.parse(savedUndo) || [];
+  } catch (_) {}
+
   function savePositions() {
     localStorage.setItem(POS_STORAGE_KEY, JSON.stringify(nodePositions));
+  }
+
+  function syncUndoStorageAndBtn() {
+    try { sessionStorage.setItem(UNDO_STORAGE_KEY, JSON.stringify(canvasUndoStack)); } catch (_) {}
+    const btn = document.getElementById("undoCanvasBtn");
+    if (!btn) return;
+    const cnt = canvasUndoStack.length;
+    btn.disabled = cnt === 0;
+    btn.textContent = cnt > 0 ? `↩️ 回退 (${cnt})` : "↩️ 回退";
+    if (cnt > 0) {
+      const last = canvasUndoStack[cnt - 1];
+      btn.title = `返回上一次修改：${last.label || "节点移动"}（快捷键 Ctrl+Z，可连续回退 ${cnt} 步）`;
+    } else {
+      btn.title = "暂无可回退的画布修改 (快捷键 Ctrl+Z)";
+    }
+  }
+
+  function pushCanvasHistory(snapshotPositions, snapshotView, label) {
+    canvasUndoStack.push({
+      positions: snapshotPositions,
+      view: snapshotView || null,
+      label: label || "画布修改"
+    });
+    if (canvasUndoStack.length > MAX_CANVAS_UNDO) {
+      canvasUndoStack.shift();
+    }
+    syncUndoStorageAndBtn();
+  }
+
+  function undoCanvasChange() {
+    if (!canvasUndoStack.length) return;
+    const prev = canvasUndoStack.pop();
+    nodePositions = JSON.parse(JSON.stringify(prev.positions || {}));
+    if (prev.view) {
+      viewTransform = { ...prev.view };
+    }
+    savePositions();
+    syncUndoStorageAndBtn();
+    renderTopologySvg();
   }
 
   function showCmdEcho(title, cmdsOrText) {
@@ -1985,7 +2034,8 @@ INDEX_HTML = r"""<!DOCTYPE html>
           startX: e.clientX,
           startY: e.clientY,
           origX: nodePositions[nodeId].x,
-          origY: nodePositions[nodeId].y
+          origY: nodePositions[nodeId].y,
+          beforeSnapshot: JSON.parse(JSON.stringify(nodePositions))
         };
         e.preventDefault();
         return;
@@ -2022,6 +2072,10 @@ INDEX_HTML = r"""<!DOCTYPE html>
 
     window.addEventListener("mouseup", () => {
       if (draggingNode) {
+        const cur = nodePositions[draggingNode.id];
+        if (cur && (cur.x !== draggingNode.origX || cur.y !== draggingNode.origY)) {
+          pushCanvasHistory(draggingNode.beforeSnapshot, null, `移动 ${draggingNode.id}`);
+        }
         savePositions();
         draggingNode = null;
       }
@@ -2084,11 +2138,30 @@ INDEX_HTML = r"""<!DOCTYPE html>
   document.getElementById("fitViewBtn").addEventListener("click", () => fitTopoToView(true));
   document.getElementById("zoomInBtn").addEventListener("click", () => adjustZoom(0.15));
   document.getElementById("zoomOutBtn").addEventListener("click", () => adjustZoom(-0.15));
+  document.getElementById("undoCanvasBtn").addEventListener("click", () => undoCanvasChange());
   document.getElementById("resetLayoutBtn").addEventListener("click", () => {
+    if (Object.keys(nodePositions).length > 0) {
+      pushCanvasHistory(
+        JSON.parse(JSON.stringify(nodePositions)),
+        { ...viewTransform },
+        "自动排布"
+      );
+    }
     nodePositions = {};
     localStorage.removeItem(POS_STORAGE_KEY);
     renderTopologySvg();
     fitTopoToView(true);
+  });
+
+  window.addEventListener("keydown", e => {
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && (e.key === "z" || e.key === "Z")) {
+      const tag = (e.target && e.target.tagName) || "";
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || (e.target && e.target.isContentEditable)) return;
+      if (canvasUndoStack.length > 0) {
+        e.preventDefault();
+        undoCanvasChange();
+      }
+    }
   });
 
   document.getElementById("exportTopoBtn").addEventListener("click", () => {
@@ -2406,6 +2479,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
   });
 
   // 启动加载
+  syncUndoStorageAndBtn();
   loadMonitored();
   refreshEnvironment();
   fetchTopology();
