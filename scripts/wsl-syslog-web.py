@@ -21,6 +21,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+if SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, SCRIPT_DIR)
+import net_topo_builder as topo_builder
+
 TRAFFIC_GEN_SCRIPT = os.path.join(SCRIPT_DIR, "traffic-gen.py")
 LAB_A_SCRIPT = os.path.join(SCRIPT_DIR, "lacp-failover-lab.sh")
 
@@ -42,7 +46,7 @@ LINE_TRAD_RE = re.compile(
 NOISE_RE = re.compile(r"wsl-pro-service|packagekit|systemd-resolved|cron\[", re.IGNORECASE)
 
 PRESETS = {
-    "lag": r"teamd|teammgrd|teamsyncd|tlm_teamd|portchannel|lacp|sw-eth|peer-eth|pc\d|LAB_ACTION|LINK_CTRL|TRAFFIC_CTRL",
+    "lag": r"teamd|teammgrd|teamsyncd|tlm_teamd|portchannel|lacp|sw-eth|peer-eth|pc\d|LAB_ACTION|LINK_CTRL|TRAFFIC_CTRL|TOPO_BUILD",
     "sonic": r"teamd|teammgrd|teamsyncd|tlm_teamd|orchagent|syncd|portsyncd|swss|redis|bgpd",
     "kernel": r"kernel|veth|link|eth\d|PortChannel",
     "all": "",
@@ -443,7 +447,7 @@ def parse_syslog_line(raw_line: str, idx: int) -> dict:
 
     lower = f"{tag} {msg}".lower()
     level = "info"
-    if tag.upper() in ("LAB_ACTION", "LINK_CTRL", "TRAFFIC_CTRL"):
+    if tag.upper() in ("LAB_ACTION", "LINK_CTRL", "TRAFFIC_CTRL", "TOPO_BUILD"):
         level = "action"
     elif any(k in lower for k in ["error", "err:", "failed", "fatal", "crit", "panic"]):
         level = "err"
@@ -586,6 +590,24 @@ INDEX_HTML = r"""<!DOCTYPE html>
     button.btn-mark { background: #fff6e6; border-color: #f59f00; color: var(--amber); font-weight: 600; }
     button.btn-live.on { background: #e7f6f2; border-color: var(--teal); color: var(--teal); font-weight: 600; }
 
+    /* 拓扑与网络搭建面板 */
+    .topo-canvas-wrap { background: #f8fafc; border: 1px solid var(--border); border-radius: 8px; overflow-x: auto; position: relative; min-height: 230px; }
+    .topo-svg { display: block; width: 100%; min-width: 760px; user-select: none; }
+    .topo-node-hdr { cursor: grab; }
+    .topo-node-hdr:active { cursor: grabbing; }
+    .topo-iface-row { cursor: pointer; }
+    .topo-iface-row:hover rect.if-bg { fill: #e8f1fe !important; stroke: #1f6feb !important; }
+    .builder-wrap { margin-top: 10px; border-top: 1px solid var(--border); padding-top: 10px; }
+    .btabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+    .btabs button.active { background: var(--navy); border-color: var(--navy); color: #fff; }
+    .btab-pane { display: none; background: #f8fafc; border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; }
+    .btab-pane.active { display: block; }
+    .chk-pills { display: flex; flex-wrap: wrap; gap: 6px; }
+    .chk-pill { display: inline-flex; align-items: center; gap: 4px; background: #fff; border: 1px solid #cbd5e1; padding: 3px 8px; border-radius: 6px; font-size: 12px; font-family: Consolas, monospace; cursor: pointer; }
+    .cmd-echo { margin-top: 8px; background: #0d1b2a; color: #7ee0c6; font-family: Consolas, monospace; font-size: 12px; padding: 7px 11px; border-radius: 6px; white-space: pre-wrap; display: none; }
+    .route-list { margin-top: 8px; font-family: Consolas, monospace; font-size: 12px; color: #334155; display: flex; flex-wrap: wrap; gap: 6px; }
+    .route-tag { background: #fff; border: 1px solid #cbd5e1; border-radius: 5px; padding: 2px 8px; display: inline-flex; align-items: center; gap: 6px; }
+
     /* 接口监控网格 */
     .cnt-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(225px, 1fr)); gap: 8px; margin-top: 10px; }
     .cnt-card { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; background: #f8fafc; font-size: 12px; position: relative; }
@@ -667,6 +689,135 @@ INDEX_HTML = r"""<!DOCTYPE html>
   </header>
 
   <main>
+    <!-- 0. 实时网络拓扑图 & 在线网络搭建面板 -->
+    <section class="panel">
+      <div class="panel-head">
+        <h2>
+          🗺️ 实时网络拓扑与在线搭建
+          <span style="font-weight:400;font-size:12px;color:#5c6b7a;">（拖拽节点可调整布局 · 点击图中网口可直接选中配 IP）</span>
+        </h2>
+        <div class="row">
+          <label><input type="checkbox" id="hideIdleHostChk" checked> 隐藏无 veth 连线的本机 host</label>
+          <button id="resetLayoutBtn">📐 重置布局</button>
+          <button id="toggleBuilderBtn" class="active">🛠️ 网络搭建工具栏</button>
+          <button id="exportTopoBtn" title="将当前 netns / veth / LAG / Bridge / IP / 路由导出为可重放 Shell 脚本">💾 导出拓扑 .sh</button>
+        </div>
+      </div>
+
+      <div class="topo-canvas-wrap">
+        <svg id="topoSvg" class="topo-svg" height="260"></svg>
+      </div>
+
+      <div class="builder-wrap" id="builderWrap">
+        <div class="btabs" id="builderTabs">
+          <button data-btab="ns" class="active">1. 节点 (Namespace)</button>
+          <button data-btab="veth">2. 连线 (veth) 与删口</button>
+          <button data-btab="ip">3. IP 地址与静态路由</button>
+          <button data-btab="lag">4. 组装 LACP LAG / 网桥</button>
+          <button data-btab="ping">5. Ping 连通性测试</button>
+        </div>
+
+        <!-- Tab 1: Namespace -->
+        <div class="btab-pane active" id="btab-ns">
+          <div class="row">
+            <label>新建命名空间：</label>
+            <input type="text" id="newNsName" placeholder="例如 r1、leaf1、host1" style="width:160px;font-family:Consolas,monospace;">
+            <button id="createNsBtn" class="primary">+ 创建 netns</button>
+
+            <span style="margin:0 10px;color:#cbd5e1;">|</span>
+            <label>删除命名空间：</label>
+            <select id="delNsSel"></select>
+            <button id="deleteNsBtn" class="danger">删除选中 netns</button>
+          </div>
+        </div>
+
+        <!-- Tab 2: veth 连线与删口 -->
+        <div class="btab-pane" id="btab-veth">
+          <div class="row" style="margin-bottom:8px;">
+            <label>拉虚拟网线 (veth pair)：</label>
+            <select id="vethScopeA"></select>
+            <input type="text" id="vethIfA" placeholder="接口A (如 eth0)" value="eth0" style="width:125px;font-family:Consolas,monospace;">
+            <span style="font-weight:700;color:#1f6feb;">⟷</span>
+            <select id="vethScopeB"></select>
+            <input type="text" id="vethIfB" placeholder="接口B (如 eth0)" value="eth0" style="width:125px;font-family:Consolas,monospace;">
+            <label title="如果要拿去组 teamd LAG，可取消勾选或交给组 LAG 功能自动先 down"><input type="checkbox" id="vethAutoUp" checked> 立即设为 UP</label>
+            <button id="createVethBtn" class="primary">+ 创建连线</button>
+          </div>
+          <div class="row">
+            <label>删除单个虚拟接口（veth / bridge / team）：</label>
+            <select id="delIfScope"></select>
+            <select id="delIfName"></select>
+            <button id="deleteIfBtn" class="danger">删除该接口</button>
+          </div>
+        </div>
+
+        <!-- Tab 3: IP 与静态路由 -->
+        <div class="btab-pane" id="btab-ip">
+          <div class="row" style="margin-bottom:8px;">
+            <label>目标接口：</label>
+            <select id="ipScopeSel"></select>
+            <select id="ipIfaceSel"></select>
+            <label>IPv4/掩码：</label>
+            <input type="text" id="ipCidrInput" placeholder="如 10.0.1.1/24" value="10.0.1.1/24" style="width:145px;font-family:Consolas,monospace;">
+            <button id="ipReplaceBtn" class="primary">设置覆盖 (replace)</button>
+            <button id="ipAddBtn">+ 追加多 IP</button>
+            <button id="ipFlushBtn" class="danger">清空该口 IP</button>
+          </div>
+          <div class="row">
+            <label>静态路由（同上空间）：</label>
+            <input type="text" id="rtDstInput" placeholder="目的网段 如 10.0.2.0/24 或 default" style="width:205px;font-family:Consolas,monospace;">
+            <label>下一跳 via：</label>
+            <input type="text" id="rtViaInput" placeholder="如 10.0.1.254" style="width:130px;font-family:Consolas,monospace;">
+            <label>出接口(可选)：</label>
+            <input type="text" id="rtDevInput" placeholder="可留空" style="width:105px;font-family:Consolas,monospace;">
+            <button id="rtAddBtn" class="teal">+ 添加/更新路由</button>
+          </div>
+          <div class="route-list" id="routeListBox"></div>
+        </div>
+
+        <!-- Tab 4: 组装 LAG / 网桥 -->
+        <div class="btab-pane" id="btab-lag">
+          <div class="row" style="margin-bottom:8px;">
+            <label>所在空间：</label>
+            <select id="aggScopeSel"></select>
+            <label>类型：</label>
+            <select id="aggKindSel">
+              <option value="lag">LACP 聚合口 (teamd)</option>
+              <option value="bridge">二层交换网桥 (Linux Bridge)</option>
+            </select>
+            <label>新接口名：</label>
+            <input type="text" id="aggNameInput" value="PortChannel0001" style="width:145px;font-family:Consolas,monospace;">
+            <span id="lacpExtraFields" class="row">
+              <label>lacp_key：</label>
+              <input type="number" id="aggKeyInput" value="1001" min="0" max="65535" style="width:78px;">
+            </span>
+            <label>顺便配 IP(可选)：</label>
+            <input type="text" id="aggCidrInput" placeholder="如 10.0.0.1/24" style="width:135px;font-family:Consolas,monospace;">
+            <button id="createAggBtn" class="primary">⚡ 一键创建组装</button>
+          </div>
+          <div class="row">
+            <label>勾选要加入的成员口：</label>
+            <div class="chk-pills" id="aggMembersBox"></div>
+          </div>
+        </div>
+
+        <!-- Tab 5: Ping 测试 -->
+        <div class="btab-pane" id="btab-ping">
+          <div class="row">
+            <label>发起空间：</label>
+            <select id="pingScopeSel"></select>
+            <label>目的 IP：</label>
+            <input type="text" id="pingDstInput" value="10.0.0.2" style="width:140px;font-family:Consolas,monospace;">
+            <label>源 IP(可选)：</label>
+            <input type="text" id="pingSrcInput" placeholder="留空自动" style="width:130px;font-family:Consolas,monospace;">
+            <button id="runPingBtn" class="teal">🏓 发送 Ping (3包)</button>
+          </div>
+        </div>
+
+        <div class="cmd-echo" id="cmdEchoBox"></div>
+      </div>
+    </section>
+
     <!-- 1. 通用接口监控面板 -->
     <section class="panel">
       <div class="panel-head">
@@ -801,7 +952,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
 
 <script>
   const PRESET_PATTERNS = {
-    lag: "teamd|teammgrd|teamsyncd|tlm_teamd|portchannel|lacp|sw-eth|peer-eth|pc\\d|LAB_ACTION|LINK_CTRL|TRAFFIC_CTRL",
+    lag: "teamd|teammgrd|teamsyncd|tlm_teamd|portchannel|lacp|sw-eth|peer-eth|pc\\d|LAB_ACTION|LINK_CTRL|TRAFFIC_CTRL|TOPO_BUILD",
     sonic: "teamd|teammgrd|teamsyncd|tlm_teamd|orchagent|syncd|portsyncd|swss|redis|bgpd",
     kernel: "kernel|veth|link|eth\\d|PortChannel",
     all: ""
@@ -1331,11 +1482,546 @@ INDEX_HTML = r"""<!DOCTYPE html>
     a.click();
   });
 
+  // ==================== 实时拓扑渲染与在线网络搭建 ====================
+  const POS_STORAGE_KEY = "sonic_workbench_node_pos_v1";
+  let topoData = { nodes: [], links: [] };
+  let prevTopoStats = {}; // {"node/ifname": {tx, rx, ts}}
+  let liveLinkPps = {};   // {"node/ifname": pps}
+  let nodePositions = {}; // {"nodeId": {x, y}}
+  let selectedTopoIface = ""; // "scope/ifname"
+  let draggingNode = null;
+
+  try {
+    const savedPos = localStorage.getItem(POS_STORAGE_KEY);
+    if (savedPos) nodePositions = JSON.parse(savedPos) || {};
+  } catch (_) {}
+
+  function savePositions() {
+    localStorage.setItem(POS_STORAGE_KEY, JSON.stringify(nodePositions));
+  }
+
+  function showCmdEcho(title, cmdsOrText) {
+    const box = document.getElementById("cmdEchoBox");
+    box.style.display = "block";
+    const body = Array.isArray(cmdsOrText) ? cmdsOrText.map(c => "$ " + c).join("\n") : String(cmdsOrText);
+    box.textContent = `【${title}】\n${body}`;
+  }
+
+  async function postJson(url, payload) {
+    const resp = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    });
+    const data = await resp.json();
+    if (!data.ok) throw new Error(data.error || "操作失败");
+    return data;
+  }
+
+  async function fetchTopology() {
+    try {
+      const resp = await fetch("/api/topo");
+      const data = await resp.json();
+      if (!data.ok) return;
+      const now = Date.now() / 1000;
+      data.nodes.forEach(n => {
+        n.ifaces.forEach(it => {
+          const k = `${n.id}/${it.ifname}`;
+          const prev = prevTopoStats[k];
+          if (prev) {
+            const dt = Math.max(now - prev.ts, 0.25);
+            const pps = Math.max(0, (it.tx - prev.tx) / dt, (it.rx - prev.rx) / dt);
+            liveLinkPps[k] = pps;
+          }
+          prevTopoStats[k] = { tx: it.tx, rx: it.rx, ts: now };
+        });
+      });
+      topoData = data;
+      renderTopologySvg();
+      syncBuilderDropdowns();
+    } catch (_) {}
+  }
+
+  function buildNodeDisplayRows(node) {
+    // 将 master (team / bridge) 与其 slave 成员归组缩进排列
+    const masters = node.ifaces.filter(i => i.kind === "team" || i.kind === "bridge");
+    const used = new Set();
+    const rows = [];
+    masters.forEach(m => {
+      used.add(m.ifname);
+      rows.push({ ...m, indent: false, isMaster: true });
+      node.ifaces.filter(x => x.master === m.ifname).forEach(ch => {
+        used.add(ch.ifname);
+        rows.push({ ...ch, indent: true, isMaster: false });
+      });
+    });
+    node.ifaces.filter(i => !used.has(i.ifname)).forEach(i => {
+      rows.push({ ...i, indent: false, isMaster: false });
+    });
+    return rows;
+  }
+
+  function renderTopologySvg() {
+    const svg = document.getElementById("topoSvg");
+    const hideHost = document.getElementById("hideIdleHostChk").checked;
+    const linkedNodes = new Set();
+    topoData.links.forEach(lk => { linkedNodes.add(lk.a.node); linkedNodes.add(lk.b.node); });
+
+    const visibleNodes = topoData.nodes.filter(n => {
+      if (n.id === "host" && hideHost && !linkedNodes.has("host") && topoData.nodes.length > 1) return false;
+      return true;
+    });
+
+    if (!visibleNodes.length) {
+      svg.setAttribute("height", "120");
+      svg.innerHTML = `<text x="50%" y="65" text-anchor="middle" fill="#64748b" font-size="13">暂无可显示的拓扑节点（取消勾选“隐藏无连线 host”或在下方新建 netns）</text>`;
+      return;
+    }
+
+    const NODE_W = 250;
+    const HDR_H = 32;
+    const ROW_H = 26;
+    const PAD_B = 10;
+
+    // 计算每个节点尺寸与默认自动排布坐标
+    const boxes = {};
+    const cols = Math.max(2, Math.min(4, visibleNodes.length));
+    visibleNodes.forEach((n, idx) => {
+      const rows = buildNodeDisplayRows(n);
+      const h = HDR_H + Math.max(1, rows.length) * ROW_H + PAD_B;
+      if (!nodePositions[n.id]) {
+        const col = idx % cols;
+        const row = Math.floor(idx / cols);
+        nodePositions[n.id] = { x: 40 + col * 340, y: 24 + row * 210 };
+      }
+      boxes[n.id] = { node: n, rows, w: NODE_W, h, x: nodePositions[n.id].x, y: nodePositions[n.id].y };
+    });
+
+    let maxX = 860, maxY = 230;
+    Object.values(boxes).forEach(b => {
+      maxX = Math.max(maxX, b.x + b.w + 50);
+      maxY = Math.max(maxY, b.y + b.h + 30);
+    });
+    svg.setAttribute("viewBox", `0 0 ${maxX} ${maxY}`);
+    svg.setAttribute("height", String(Math.min(520, Math.max(230, maxY))));
+
+    // 记录每个接口行的上下中心 Y
+    const ifaceAnchor = {};
+    Object.values(boxes).forEach(b => {
+      b.rows.forEach((r, idx) => {
+        ifaceAnchor[`${b.node.id}/${r.ifname}`] = {
+          box: b,
+          cy: b.y + HDR_H + idx * ROW_H + ROW_H / 2
+        };
+      });
+    });
+
+    let htmlParts = [];
+
+    // 1. 先画底层 veth 连线（平滑三次贝塞尔曲线）
+    topoData.links.forEach((lk, lIdx) => {
+      const ancA = ifaceAnchor[`${lk.a.node}/${lk.a.ifname}`];
+      const ancB = ifaceAnchor[`${lk.b.node}/${lk.b.ifname}`];
+      if (!ancA || !ancB) return;
+
+      let x1, x2, c1x, c2x;
+      if (ancA.box.node.id === ancB.box.node.id) {
+        x1 = ancA.box.x + ancA.box.w;
+        x2 = ancB.box.x + ancB.box.w;
+        c1x = x1 + 55; c2x = x2 + 55;
+      } else if (ancA.box.x <= ancB.box.x) {
+        x1 = ancA.box.x + ancA.box.w;
+        x2 = ancB.box.x;
+        const span = Math.max(45, (x2 - x1) * 0.45);
+        c1x = x1 + span; c2x = x2 - span;
+      } else {
+        x1 = ancA.box.x;
+        x2 = ancB.box.x + ancB.box.w;
+        const span = Math.max(45, (x1 - x2) * 0.45);
+        c1x = x1 - span; c2x = x2 + span;
+      }
+      const y1 = ancA.cy + (lIdx % 2 === 0 ? -2 : 2);
+      const y2 = ancB.cy + (lIdx % 2 === 0 ? -2 : 2);
+      const pathD = `M ${x1} ${y1} C ${c1x} ${y1}, ${c2x} ${y2}, ${x2} ${y2}`;
+
+      const pps = Math.max(liveLinkPps[`${lk.a.node}/${lk.a.ifname}`] || 0, liveLinkPps[`${lk.b.node}/${lk.b.ifname}`] || 0);
+      const stroke = lk.up ? (pps > 2 ? "#0ca678" : "#2b8a3e") : "#e03131";
+      const width = lk.up ? (pps > 2 ? 3.2 : 2.2) : 2;
+      const dash = lk.up ? "" : `stroke-dasharray="6,4"`;
+
+      htmlParts.push(`<path d="${pathD}" fill="none" stroke="${stroke}" stroke-width="${width}" ${dash} opacity="0.9"/>`);
+      htmlParts.push(`<circle cx="${x1}" cy="${y1}" r="4" fill="${stroke}"/>`);
+      htmlParts.push(`<circle cx="${x2}" cy="${y2}" r="4" fill="${stroke}"/>`);
+
+      // 连线中点状态或实时速率胶囊
+      const mx = 0.125 * x1 + 0.375 * c1x + 0.375 * c2x + 0.125 * x2;
+      const my = 0.125 * y1 + 0.375 * y1 + 0.375 * y2 + 0.125 * y2 + (lIdx % 2 === 0 ? -7 : 9);
+      if (!lk.up) {
+        htmlParts.push(`<rect x="${mx - 28}" y="${my - 9}" width="56" height="17" rx="8" fill="#ffe3e3" stroke="#ffa8a8"/>`);
+        htmlParts.push(`<text x="${mx}" y="${my + 3}" text-anchor="middle" font-size="10" font-weight="700" fill="#c92a2a" font-family="Consolas,monospace">✕ DOWN</text>`);
+      } else if (pps >= 1) {
+        const lbl = `${Math.round(pps)} pkt/s`;
+        const bw = Math.max(62, lbl.length * 6.5 + 14);
+        htmlParts.push(`<rect x="${mx - bw/2}" y="${my - 9}" width="${bw}" height="17" rx="8" fill="#e6fcf5" stroke="#63e6be"/>`);
+        htmlParts.push(`<text x="${mx}" y="${my + 3}" text-anchor="middle" font-size="10" font-weight="700" fill="#087f5b" font-family="Consolas,monospace">${lbl}</text>`);
+      }
+    });
+
+    // 2. 画每个节点框与内部接口行
+    Object.values(boxes).forEach(b => {
+      const n = b.node;
+      const hdrColor = n.type === "docker" ? "#0e7c66" : (n.type === "netns" ? "#0b2545" : "#475569");
+      const aliasTxt = n.aliases && n.aliases.length ? ` (+${n.aliases.join(",")})` : "";
+
+      htmlParts.push(`<g transform="translate(${b.x},${b.y})">`);
+      htmlParts.push(`<rect width="${b.w}" height="${b.h}" rx="9" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>`);
+      htmlParts.push(`<g class="topo-node-hdr" data-node="${escHtml(n.id)}">`);
+      htmlParts.push(`<rect width="${b.w}" height="${HDR_H}" rx="9" fill="${hdrColor}"/>`);
+      htmlParts.push(`<rect y="${HDR_H - 9}" width="${b.w}" height="9" fill="${hdrColor}"/>`);
+      htmlParts.push(`<text x="12" y="20" fill="#ffffff" font-size="13" font-weight="700" font-family="Consolas,monospace">${escHtml(n.id + aliasTxt)}</text>`);
+      htmlParts.push(`</g>`);
+
+      if (!b.rows.length) {
+        htmlParts.push(`<text x="${b.w/2}" y="${HDR_H + 18}" text-anchor="middle" fill="#94a3b8" font-size="11">(无非回环网口)</text>`);
+      } else {
+        b.rows.forEach((r, idx) => {
+          const ry = HDR_H + idx * ROW_H + 3;
+          const fullKey = `${n.id}/${r.ifname}`;
+          const isSel = selectedTopoIface === fullKey;
+          const rowBg = isSel ? "#dbeafe" : (r.isMaster ? "#fff9db" : "#f8fafc");
+          const rowStroke = isSel ? "#1f6feb" : (r.isMaster ? "#fcc419" : "#e2e8f0");
+          const dotColor = r.carrier ? "#2b8a3e" : "#e03131";
+          const prefix = r.indent ? "└ " : (r.kind === "team" ? "🔗 " : (r.kind === "bridge" ? "🌉 " : ""));
+          const ipLabel = r.ips && r.ips.length ? r.ips[0] : (r.kind === "team" || r.kind === "bridge" ? `[${r.kind}]` : "");
+
+          htmlParts.push(`<g class="topo-iface-row" onclick="window.__selectTopoIface('${escHtml(n.id)}','${escHtml(r.ifname)}')">`);
+          htmlParts.push(`<rect class="if-bg" x="7" y="${ry}" width="${b.w - 14}" height="${ROW_H - 4}" rx="5" fill="${rowBg}" stroke="${rowStroke}"/>`);
+          htmlParts.push(`<circle cx="${r.indent ? 22 : 17}" cy="${ry + (ROW_H - 4)/2}" r="4" fill="${dotColor}"/>`);
+          htmlParts.push(`<text x="${r.indent ? 31 : 26}" y="${ry + 15}" fill="#0f172a" font-size="11.5" font-weight="${r.isMaster ? '700' : '600'}" font-family="Consolas,monospace">${escHtml(prefix + r.ifname)}</text>`);
+          if (ipLabel) {
+            htmlParts.push(`<text x="${b.w - 13}" y="${ry + 15}" text-anchor="end" fill="#1f6feb" font-size="11" font-family="Consolas,monospace">${escHtml(ipLabel)}</text>`);
+          }
+          htmlParts.push(`</g>`);
+        });
+      }
+      htmlParts.push(`</g>`);
+    });
+
+    svg.innerHTML = htmlParts.join("");
+  }
+
+  // SVG 节点鼠标拖拽定位
+  (function initSvgDrag() {
+    const svg = document.getElementById("topoSvg");
+    svg.addEventListener("mousedown", e => {
+      const hdr = e.target.closest(".topo-node-hdr");
+      if (!hdr) return;
+      const nodeId = hdr.dataset.node;
+      if (!nodePositions[nodeId]) return;
+      draggingNode = {
+        id: nodeId,
+        startX: e.clientX,
+        startY: e.clientY,
+        origX: nodePositions[nodeId].x,
+        origY: nodePositions[nodeId].y
+      };
+      e.preventDefault();
+    });
+    window.addEventListener("mousemove", e => {
+      if (!draggingNode) return;
+      const dx = e.clientX - draggingNode.startX;
+      const dy = e.clientY - draggingNode.startY;
+      nodePositions[draggingNode.id] = {
+        x: Math.max(10, Math.round(draggingNode.origX + dx)),
+        y: Math.max(10, Math.round(draggingNode.origY + dy))
+      };
+      renderTopologySvg();
+    });
+    window.addEventListener("mouseup", () => {
+      if (draggingNode) {
+        savePositions();
+        draggingNode = null;
+      }
+    });
+  })();
+
+  window.__selectTopoIface = (scope, ifname) => {
+    selectedTopoIface = `${scope}/${ifname}`;
+    renderTopologySvg();
+    // 自动切到「3. IP 地址与静态路由」页签并选中该接口，方便直接改 IP
+    activateBuilderTab("ip");
+    const ipSc = document.getElementById("ipScopeSel");
+    const ipIf = document.getElementById("ipIfaceSel");
+    if ([...ipSc.options].some(o => o.value === scope)) {
+      ipSc.value = scope;
+      syncBuilderIfaceSelect(ipSc, ipIf);
+      if ([...ipIf.options].some(o => o.value === ifname)) ipIf.value = ifname;
+      renderRouteList();
+    }
+    const delSc = document.getElementById("delIfScope");
+    const delIf = document.getElementById("delIfName");
+    if ([...delSc.options].some(o => o.value === scope)) {
+      delSc.value = scope;
+      syncBuilderIfaceSelect(delSc, delIf);
+      if ([...delIf.options].some(o => o.value === ifname)) delIf.value = ifname;
+    }
+  };
+
+  function activateBuilderTab(tabId) {
+    document.getElementById("builderWrap").style.display = "block";
+    document.getElementById("toggleBuilderBtn").classList.add("active");
+    document.querySelectorAll("#builderTabs button").forEach(b => b.classList.toggle("active", b.dataset.btab === tabId));
+    document.querySelectorAll(".btab-pane").forEach(p => p.classList.toggle("active", p.id === "btab-" + tabId));
+  }
+
+  document.getElementById("builderTabs").addEventListener("click", e => {
+    const btn = e.target.closest("button[data-btab]");
+    if (btn) activateBuilderTab(btn.dataset.btab);
+  });
+
+  document.getElementById("toggleBuilderBtn").addEventListener("click", e => {
+    const wrap = document.getElementById("builderWrap");
+    const show = wrap.style.display === "none";
+    wrap.style.display = show ? "block" : "none";
+    e.target.classList.toggle("active", show);
+  });
+
+  document.getElementById("hideIdleHostChk").addEventListener("change", renderTopologySvg);
+  document.getElementById("resetLayoutBtn").addEventListener("click", () => {
+    nodePositions = {};
+    localStorage.removeItem(POS_STORAGE_KEY);
+    renderTopologySvg();
+  });
+
+  document.getElementById("exportTopoBtn").addEventListener("click", () => {
+    window.location.href = "/api/topo/export";
+  });
+
+  function syncBuilderIfaceSelect(scopeSelEl, ifaceSelEl) {
+    const sc = scopeSelEl.value;
+    const node = topoData.nodes.find(n => n.id === sc);
+    const ifs = node ? node.ifaces : [];
+    if (!ifs.length) {
+      ifaceSelEl.innerHTML = `<option value="">(无网口)</option>`;
+      return;
+    }
+    const prev = ifaceSelEl.value;
+    ifaceSelEl.innerHTML = ifs.map(i => {
+      const ipTxt = i.ips && i.ips.length ? ` (${i.ips.join(",")})` : "";
+      return `<option value="${escHtml(i.ifname)}">${escHtml(i.ifname + ipTxt)}</option>`;
+    }).join("");
+    if (ifs.some(i => i.ifname === prev)) ifaceSelEl.value = prev;
+  }
+
+  function renderAggMemberCheckboxes() {
+    const sc = document.getElementById("aggScopeSel").value;
+    const node = topoData.nodes.find(n => n.id === sc);
+    const box = document.getElementById("aggMembersBox");
+    if (!node) { box.innerHTML = ""; return; }
+    const candidates = node.ifaces.filter(i => i.kind !== "team" && i.kind !== "bridge");
+    if (!candidates.length) {
+      box.innerHTML = `<span style="font-size:12px;color:#94a3b8;">该空间暂无可用成员网口（请先在步骤 2 拉 veth 连线）</span>`;
+      return;
+    }
+    const prevChecked = new Set([...box.querySelectorAll("input:checked")].map(c => c.value));
+    box.innerHTML = candidates.map(i => {
+      const chk = prevChecked.has(i.ifname) ? "checked" : "";
+      const mInfo = i.master ? ` [已属:${i.master}]` : "";
+      return `<label class="chk-pill"><input type="checkbox" value="${escHtml(i.ifname)}" ${chk}> ${escHtml(i.ifname + mInfo)}</label>`;
+    }).join("");
+  }
+
+  function renderRouteList() {
+    const sc = document.getElementById("ipScopeSel").value;
+    const node = topoData.nodes.find(n => n.id === sc);
+    const box = document.getElementById("routeListBox");
+    if (!node || !node.routes || !node.routes.length) {
+      box.innerHTML = `<span style="color:#94a3b8;">当前空间暂无 IPv4 路由条目</span>`;
+      return;
+    }
+    box.innerHTML = `<span style="color:#5c6b7a;font-weight:600;">当前路由表：</span>` + node.routes.map(r => {
+      const via = r.gateway ? ` via ${r.gateway}` : "";
+      const dev = r.dev ? ` dev ${r.dev}` : "";
+      const delBtn = r.type === "static"
+        ? `<button class="mini-del" onclick="window.__delRoute('${escHtml(sc)}','${escHtml(r.dst)}')" title="删除该静态路由">×</button>`
+        : "";
+      return `<span class="route-tag">${escHtml(r.dst + via + dev)}${delBtn}</span>`;
+    }).join("");
+  }
+
+  function syncBuilderDropdowns() {
+    const scopes = topoData.nodes.map(n => n.id);
+    if (!scopes.length) return;
+    const opts = topoData.nodes.map(n => `<option value="${escHtml(n.id)}">${escHtml(n.id)}</option>`).join("");
+
+    ["vethScopeA", "vethScopeB", "delIfScope", "ipScopeSel", "aggScopeSel", "pingScopeSel"].forEach((id, idx) => {
+      const el = document.getElementById(id);
+      const prev = el.value;
+      el.innerHTML = opts;
+      if (scopes.includes(prev)) el.value = prev;
+      else if (idx === 0 && scopes.length > 1) el.value = scopes[1];
+      else if (idx === 1 && scopes.length > 2) el.value = scopes[2];
+    });
+
+    // 删除 netns 下拉框只列 netns 类型
+    const delNsSel = document.getElementById("delNsSel");
+    const prevDelNs = delNsSel.value;
+    const nsNodes = topoData.nodes.filter(n => n.type === "netns");
+    delNsSel.innerHTML = nsNodes.length
+      ? nsNodes.map(n => `<option value="${escHtml(n.name)}">${escHtml(n.id)}</option>`).join("")
+      : `<option value="">(无自定义 netns)</option>`;
+    if (nsNodes.some(n => n.name === prevDelNs)) delNsSel.value = prevDelNs;
+
+    syncBuilderIfaceSelect(document.getElementById("delIfScope"), document.getElementById("delIfName"));
+    syncBuilderIfaceSelect(document.getElementById("ipScopeSel"), document.getElementById("ipIfaceSel"));
+    renderAggMemberCheckboxes();
+    renderRouteList();
+  }
+
+  document.getElementById("delIfScope").addEventListener("change", () => {
+    syncBuilderIfaceSelect(document.getElementById("delIfScope"), document.getElementById("delIfName"));
+  });
+  document.getElementById("ipScopeSel").addEventListener("change", () => {
+    syncBuilderIfaceSelect(document.getElementById("ipScopeSel"), document.getElementById("ipIfaceSel"));
+    renderRouteList();
+  });
+  document.getElementById("aggScopeSel").addEventListener("change", renderAggMemberCheckboxes);
+  document.getElementById("aggKindSel").addEventListener("change", e => {
+    const isLag = e.target.value === "lag";
+    document.getElementById("lacpExtraFields").style.display = isLag ? "inline-flex" : "none";
+    document.getElementById("aggNameInput").value = isLag ? "PortChannel0001" : "br0";
+  });
+
+  async function afterTopoChange(title, res) {
+    if (res && res.cmds) showCmdEcho(title, res.cmds);
+    await refreshEnvironment();
+    await fetchTopology();
+    lastLogSig = "";
+    fetchLogs(true);
+  }
+
+  // 按钮动作绑定
+  document.getElementById("createNsBtn").addEventListener("click", async () => {
+    const name = document.getElementById("newNsName").value.trim();
+    if (!name) return alert("请输入新命名空间名称");
+    try {
+      const res = await postJson("/api/topo/netns", { action: "add", name });
+      document.getElementById("newNsName").value = "";
+      await afterTopoChange(`已创建 netns:${name}`, res);
+    } catch (e) { alert(e.message); }
+  });
+
+  document.getElementById("deleteNsBtn").addEventListener("click", async () => {
+    const name = document.getElementById("delNsSel").value;
+    if (!name) return;
+    try {
+      const res = await postJson("/api/topo/netns", { action: "del", name });
+      await afterTopoChange(`已删除 netns:${name}`, res);
+    } catch (e) { alert(e.message); }
+  });
+
+  document.getElementById("createVethBtn").addEventListener("click", async () => {
+    try {
+      const res = await postJson("/api/topo/veth", {
+        scope_a: document.getElementById("vethScopeA").value,
+        if_a: document.getElementById("vethIfA").value.trim(),
+        scope_b: document.getElementById("vethScopeB").value,
+        if_b: document.getElementById("vethIfB").value.trim(),
+        auto_up: document.getElementById("vethAutoUp").checked
+      });
+      await afterTopoChange("已创建 veth 连线", res);
+    } catch (e) { alert(e.message); }
+  });
+
+  document.getElementById("deleteIfBtn").addEventListener("click", async () => {
+    const scope = document.getElementById("delIfScope").value;
+    const ifname = document.getElementById("delIfName").value;
+    if (!ifname) return;
+    try {
+      const res = await postJson("/api/topo/iface/del", { scope, ifname });
+      await afterTopoChange(`已删除接口 ${scope}/${ifname}`, res);
+    } catch (e) { alert(e.message); }
+  });
+
+  async function doIpAction(action) {
+    const scope = document.getElementById("ipScopeSel").value;
+    const ifname = document.getElementById("ipIfaceSel").value;
+    const cidr = document.getElementById("ipCidrInput").value.trim();
+    if (!ifname) return alert("请选择接口");
+    try {
+      const res = await postJson("/api/topo/ip", { scope, ifname, action, cidr });
+      await afterTopoChange(`IP 配置 (${scope}/${ifname})`, res);
+    } catch (e) { alert(e.message); }
+  }
+  document.getElementById("ipReplaceBtn").addEventListener("click", () => doIpAction("replace"));
+  document.getElementById("ipAddBtn").addEventListener("click", () => doIpAction("add"));
+  document.getElementById("ipFlushBtn").addEventListener("click", () => doIpAction("flush"));
+
+  document.getElementById("rtAddBtn").addEventListener("click", async () => {
+    try {
+      const res = await postJson("/api/topo/route", {
+        scope: document.getElementById("ipScopeSel").value,
+        action: "replace",
+        dst: document.getElementById("rtDstInput").value.trim(),
+        via: document.getElementById("rtViaInput").value.trim(),
+        dev: document.getElementById("rtDevInput").value.trim()
+      });
+      await afterTopoChange("已更新静态路由", res);
+    } catch (e) { alert(e.message); }
+  });
+
+  window.__delRoute = async (scope, dst) => {
+    try {
+      const res = await postJson("/api/topo/route", { scope, action: "del", dst });
+      await afterTopoChange(`已删除路由 ${dst}`, res);
+    } catch (e) { alert(e.message); }
+  };
+
+  document.getElementById("createAggBtn").addEventListener("click", async () => {
+    const scope = document.getElementById("aggScopeSel").value;
+    const kind = document.getElementById("aggKindSel").value;
+    const name = document.getElementById("aggNameInput").value.trim();
+    const cidr = document.getElementById("aggCidrInput").value.trim();
+    const members = [...document.querySelectorAll("#aggMembersBox input:checked")].map(c => c.value);
+    try {
+      if (kind === "lag") {
+        const key = parseInt(document.getElementById("aggKeyInput").value || "1001", 10);
+        const res = await postJson("/api/topo/lag", { scope, lag_name: name, members, lacp_key: key, cidr });
+        await afterTopoChange(`已组装 LACP LAG ${scope}/${name}`, res);
+      } else {
+        const res = await postJson("/api/topo/bridge", { scope, br_name: name, members, cidr });
+        await afterTopoChange(`已创建网桥 ${scope}/${name}`, res);
+      }
+    } catch (e) { alert(e.message); }
+  });
+
+  document.getElementById("runPingBtn").addEventListener("click", async (e) => {
+    const btn = e.target;
+    btn.disabled = true;
+    btn.textContent = "Ping 测试中...";
+    try {
+      const res = await postJson("/api/topo/ping", {
+        scope: document.getElementById("pingScopeSel").value,
+        target_ip: document.getElementById("pingDstInput").value.trim(),
+        src_ip: document.getElementById("pingSrcInput").value.trim(),
+        count: 3
+      });
+      showCmdEcho(res.reachable ? "✅ Ping 连通成功" : "❌ Ping 未通 (100% 丢包)", `$ ${res.cmd}\n${res.output}`);
+    } catch (err) {
+      alert(err.message);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "🏓 发送 Ping (3包)";
+    }
+  });
+
   // 启动加载
   loadMonitored();
   refreshEnvironment();
+  fetchTopology();
   fetchLogs(true);
   setInterval(() => { if (liveOn) fetchCounters(); }, 1000);
+  setInterval(() => { if (liveOn) fetchTopology(); }, 2000);
   setInterval(() => { if (liveOn) fetchLogs(false); }, 1500);
 </script>
 </body>
@@ -1379,6 +2065,16 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             self._send_json(query_logs(params))
         elif parsed.path == "/api/traffic/status":
             self._send_json({"ok": True, **TRAFFIC_MGR.status()})
+        elif parsed.path == "/api/topo":
+            self._send_json(topo_builder.discover_topology())
+        elif parsed.path == "/api/topo/export":
+            script_body = topo_builder.export_topology_script().encode("utf-8")
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "text/x-shellscript; charset=utf-8")
+            self.send_header("Content-Disposition", 'attachment; filename="sonic-lab-topology.sh"')
+            self.send_header("Content-Length", str(len(script_body)))
+            self.end_headers()
+            self.wfile.write(script_body)
         else:
             self.send_error(HTTPStatus.NOT_FOUND, "Not Found")
 
@@ -1391,13 +2087,68 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             elif parsed.path == "/api/traffic/stop":
                 self._send_json(TRAFFIC_MGR.stop())
             elif parsed.path == "/api/link":
-                self._send_json(set_link_state(
+                res = set_link_state(
                     str(body.get("scope", "")),
                     str(body.get("ifname", "")),
                     str(body.get("state", "")),
-                ))
+                )
+                self._send_json(res)
             elif parsed.path == "/api/template/init":
                 self._send_json(run_template_init(str(body.get("template", ""))))
+            elif parsed.path == "/api/topo/netns":
+                act = str(body.get("action", "add"))
+                nm = str(body.get("name", ""))
+                self._send_json(topo_builder.create_netns(nm) if act == "add" else topo_builder.delete_netns(nm))
+            elif parsed.path == "/api/topo/veth":
+                self._send_json(topo_builder.create_veth_link(
+                    str(body.get("scope_a", "")),
+                    str(body.get("if_a", "")),
+                    str(body.get("scope_b", "")),
+                    str(body.get("if_b", "")),
+                    bool(body.get("auto_up", True)),
+                ))
+            elif parsed.path == "/api/topo/iface/del":
+                self._send_json(topo_builder.delete_interface(
+                    str(body.get("scope", "")),
+                    str(body.get("ifname", "")),
+                ))
+            elif parsed.path == "/api/topo/ip":
+                self._send_json(topo_builder.config_ip(
+                    str(body.get("scope", "")),
+                    str(body.get("ifname", "")),
+                    str(body.get("action", "replace")),
+                    str(body.get("cidr", "")),
+                ))
+            elif parsed.path == "/api/topo/route":
+                self._send_json(topo_builder.config_route(
+                    str(body.get("scope", "")),
+                    str(body.get("action", "replace")),
+                    str(body.get("dst", "")),
+                    str(body.get("via", "")),
+                    str(body.get("dev", "")),
+                ))
+            elif parsed.path == "/api/topo/lag":
+                self._send_json(topo_builder.create_lag_bond(
+                    str(body.get("scope", "")),
+                    str(body.get("lag_name", "")),
+                    list(body.get("members", [])),
+                    int(body.get("lacp_key", 1001)),
+                    cidr=str(body.get("cidr", "")),
+                ))
+            elif parsed.path == "/api/topo/bridge":
+                self._send_json(topo_builder.create_linux_bridge(
+                    str(body.get("scope", "")),
+                    str(body.get("br_name", "")),
+                    list(body.get("members", [])),
+                    cidr=str(body.get("cidr", "")),
+                ))
+            elif parsed.path == "/api/topo/ping":
+                self._send_json(topo_builder.run_ping_test(
+                    str(body.get("scope", "")),
+                    str(body.get("target_ip", "")),
+                    int(body.get("count", 3)),
+                    str(body.get("src_ip", "")),
+                ))
             else:
                 self._send_json({"ok": False, "error": "未知接口"}, HTTPStatus.NOT_FOUND)
         except Exception as e:
