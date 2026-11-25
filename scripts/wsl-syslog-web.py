@@ -713,7 +713,9 @@ INDEX_HTML = r"""<!DOCTYPE html>
           <span style="font-weight:400;font-size:12px;color:#5c6b7a;">（拖拽节点可调整布局 · 点击图中网口可直接选中配 IP）</span>
         </h2>
         <div class="row">
-          <label><input type="checkbox" id="hideIdleHostChk" checked> 隐藏无 veth 连线的本机 host</label>
+          <label>拓扑分组：</label>
+          <select id="topoGroupSel"><option value="all">全部连通组</option></select>
+          <label><input type="checkbox" id="hideIdleHostChk" checked> 隐藏无连线 host</label>
           <button id="resetLayoutBtn">📐 重置布局</button>
           <button id="toggleBuilderBtn" class="active">🛠️ 网络搭建工具栏</button>
           <button id="exportTopoBtn" title="将当前 netns / veth / LAG / Bridge / IP / 路由导出为可重放 Shell 脚本">💾 导出拓扑 .sh</button>
@@ -1689,16 +1691,62 @@ INDEX_HTML = r"""<!DOCTYPE html>
     return rows;
   }
 
+  function computeConnectedComponents(nodes, links) {
+    const adj = {};
+    nodes.forEach(n => { adj[n.id] = []; });
+    links.forEach(lk => {
+      if (adj[lk.a.node] && adj[lk.b.node]) {
+        adj[lk.a.node].push(lk.b.node);
+        adj[lk.b.node].push(lk.a.node);
+      }
+    });
+    const visited = new Set();
+    const groups = [];
+    nodes.forEach(n => {
+      if (visited.has(n.id)) return;
+      const comp = [];
+      const q = [n.id];
+      visited.add(n.id);
+      while (q.length) {
+        const cur = q.shift();
+        comp.push(cur);
+        (adj[cur] || []).forEach(nb => {
+          if (!visited.has(nb)) { visited.add(nb); q.push(nb); }
+        });
+      }
+      groups.push(comp);
+    });
+    return groups;
+  }
+
   function renderTopologySvg() {
     const svg = document.getElementById("topoSvg");
     const hideHost = document.getElementById("hideIdleHostChk").checked;
+    const groupSel = document.getElementById("topoGroupSel");
     const linkedNodes = new Set();
     topoData.links.forEach(lk => { linkedNodes.add(lk.a.node); linkedNodes.add(lk.b.node); });
 
-    const visibleNodes = topoData.nodes.filter(n => {
+    const baseNodes = topoData.nodes.filter(n => {
       if (n.id === "host" && hideHost && !linkedNodes.has("host") && topoData.nodes.length > 1) return false;
       return true;
     });
+
+    // 更新连通拓扑组下拉框（比如你的 Spine/Leaf 组 vs 二层 sw1/sw2 组）
+    const comps = computeConnectedComponents(baseNodes, topoData.links);
+    const prevGrp = groupSel.value;
+    let grpOpts = `<option value="all">全部拓扑 (${baseNodes.length}节点)</option>`;
+    const compMap = {};
+    comps.forEach((cIds, idx) => {
+      const key = cIds.slice().sort().join(",");
+      compMap[key] = new Set(cIds);
+      const shortNames = cIds.slice(0, 3).map(x => x.replace(/^netns:/, "")).join(", ") + (cIds.length > 3 ? "..." : "");
+      grpOpts += `<option value="${escHtml(key)}">拓扑组 ${idx + 1}: ${escHtml(shortNames)} (${cIds.length}节点)</option>`;
+    });
+    groupSel.innerHTML = grpOpts;
+    if ([...groupSel.options].some(o => o.value === prevGrp)) groupSel.value = prevGrp;
+
+    const activeSet = compMap[groupSel.value] || null;
+    const visibleNodes = activeSet ? baseNodes.filter(n => activeSet.has(n.id)) : baseNodes;
 
     if (!visibleNodes.length) {
       svg.setAttribute("height", "120");
@@ -1711,16 +1759,22 @@ INDEX_HTML = r"""<!DOCTYPE html>
     const ROW_H = 26;
     const PAD_B = 10;
 
-    // 计算每个节点尺寸与默认自动排布坐标
+    // 计算每个节点尺寸与防重叠默认网格坐标
     const boxes = {};
     const cols = Math.max(2, Math.min(4, visibleNodes.length));
+    let curRowY = 24;
+    let rowMaxH = 0;
     visibleNodes.forEach((n, idx) => {
+      const col = idx % cols;
+      if (col === 0 && idx > 0) {
+        curRowY += rowMaxH + 36;
+        rowMaxH = 0;
+      }
       const rows = buildNodeDisplayRows(n);
       const h = HDR_H + Math.max(1, rows.length) * ROW_H + PAD_B;
+      rowMaxH = Math.max(rowMaxH, h);
       if (!nodePositions[n.id]) {
-        const col = idx % cols;
-        const row = Math.floor(idx / cols);
-        nodePositions[n.id] = { x: 40 + col * 340, y: 24 + row * 210 };
+        nodePositions[n.id] = { x: 30 + col * 345, y: curRowY };
       }
       boxes[n.id] = { node: n, rows, w: NODE_W, h, x: nodePositions[n.id].x, y: nodePositions[n.id].y };
     });
@@ -1928,6 +1982,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
   });
 
   document.getElementById("hideIdleHostChk").addEventListener("change", renderTopologySvg);
+  document.getElementById("topoGroupSel").addEventListener("change", renderTopologySvg);
   document.getElementById("resetLayoutBtn").addEventListener("click", () => {
     nodePositions = {};
     localStorage.removeItem(POS_STORAGE_KEY);
