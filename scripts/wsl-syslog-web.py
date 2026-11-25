@@ -605,8 +605,9 @@ INDEX_HTML = r"""<!DOCTYPE html>
     button.btn-live.on { background: #e7f6f2; border-color: var(--teal); color: var(--teal); font-weight: 600; }
 
     /* 拓扑与网络搭建面板 */
-    .topo-canvas-wrap { background: #f8fafc; border: 1px solid var(--border); border-radius: 8px; overflow-x: auto; position: relative; min-height: 230px; }
-    .topo-svg { display: block; width: 100%; min-width: 760px; user-select: none; }
+    .topo-canvas-wrap { background: #f8fafc; background-image: radial-gradient(#cbd5e1 1px, transparent 1px); background-size: 20px 20px; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; position: relative; height: 380px; min-height: 220px; resize: vertical; cursor: grab; }
+    .topo-canvas-wrap.panning { cursor: grabbing; }
+    .topo-svg { display: block; width: 100%; height: 100%; user-select: none; }
     .topo-node-hdr { cursor: grab; }
     .topo-node-hdr:active { cursor: grabbing; }
     .topo-iface-row { cursor: pointer; }
@@ -710,20 +711,24 @@ INDEX_HTML = r"""<!DOCTYPE html>
       <div class="panel-head">
         <h2>
           🗺️ 实时网络拓扑与在线搭建
-          <span style="font-weight:400;font-size:12px;color:#5c6b7a;">（拖拽节点可调整布局 · 点击图中网口可直接选中配 IP）</span>
+          <span style="font-weight:400;font-size:12px;color:#5c6b7a;">（拖节点任意摆放 · 拖空白背景平移画布 · Ctrl+滚轮缩放 · 右下角可拉高画布）</span>
         </h2>
         <div class="row">
           <label>拓扑分组：</label>
           <select id="topoGroupSel"><option value="all">全部连通组</option></select>
           <label><input type="checkbox" id="hideIdleHostChk" checked> 隐藏无连线 host</label>
-          <button id="resetLayoutBtn">📐 重置布局</button>
+          <button id="fitViewBtn" title="自动缩放并居中显示当前所有节点">🎯 适配视野</button>
+          <button id="zoomOutBtn" title="缩小">➖</button>
+          <span id="zoomLabel" style="font-size:12px;font-family:Consolas,monospace;min-width:38px;text-align:center;">100%</span>
+          <button id="zoomInBtn" title="放大">➕</button>
+          <button id="resetLayoutBtn" title="重新自动网格排布节点">📐 自动排布</button>
           <button id="toggleBuilderBtn" class="active">🛠️ 网络搭建工具栏</button>
           <button id="exportTopoBtn" title="将当前 netns / veth / LAG / Bridge / IP / 路由导出为可重放 Shell 脚本">💾 导出拓扑 .sh</button>
         </div>
       </div>
 
-      <div class="topo-canvas-wrap">
-        <svg id="topoSvg" class="topo-svg" height="260"></svg>
+      <div class="topo-canvas-wrap" id="topoCanvasWrap">
+        <svg id="topoSvg" class="topo-svg"></svg>
       </div>
 
       <div class="builder-wrap" id="builderWrap">
@@ -1604,8 +1609,11 @@ INDEX_HTML = r"""<!DOCTYPE html>
   let prevTopoStats = {}; // {"node/ifname": {tx, rx, ts}}
   let liveLinkPps = {};   // {"node/ifname": pps}
   let nodePositions = {}; // {"nodeId": {x, y}}
+  let viewTransform = { x: 0, y: 0, scale: 1 };
+  let hasInitialFit = false;
   let selectedTopoIface = ""; // "scope/ifname"
   let draggingNode = null;
+  let panningCanvas = null;
 
   try {
     const savedPos = localStorage.getItem(POS_STORAGE_KEY);
@@ -1749,8 +1757,8 @@ INDEX_HTML = r"""<!DOCTYPE html>
     const visibleNodes = activeSet ? baseNodes.filter(n => activeSet.has(n.id)) : baseNodes;
 
     if (!visibleNodes.length) {
-      svg.setAttribute("height", "120");
-      svg.innerHTML = `<text x="50%" y="65" text-anchor="middle" fill="#64748b" font-size="13">暂无可显示的拓扑节点（取消勾选“隐藏无连线 host”或在下方新建 netns）</text>`;
+      svg.removeAttribute("viewBox");
+      svg.innerHTML = `<text x="50%" y="50%" text-anchor="middle" fill="#64748b" font-size="13">暂无可显示的拓扑节点（取消勾选“隐藏无连线 host”或在下方新建 netns）</text>`;
       return;
     }
 
@@ -1759,7 +1767,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
     const ROW_H = 26;
     const PAD_B = 10;
 
-    // 计算每个节点尺寸与防重叠默认网格坐标
+    // 计算每个节点尺寸与防重叠默认网格坐标（无左右/上下边界空气墙限制）
     const boxes = {};
     const cols = Math.max(2, Math.min(4, visibleNodes.length));
     let curRowY = 24;
@@ -1774,18 +1782,13 @@ INDEX_HTML = r"""<!DOCTYPE html>
       const h = HDR_H + Math.max(1, rows.length) * ROW_H + PAD_B;
       rowMaxH = Math.max(rowMaxH, h);
       if (!nodePositions[n.id]) {
-        nodePositions[n.id] = { x: 30 + col * 345, y: curRowY };
+        nodePositions[n.id] = { x: 24 + col * 340, y: curRowY };
       }
       boxes[n.id] = { node: n, rows, w: NODE_W, h, x: nodePositions[n.id].x, y: nodePositions[n.id].y };
     });
 
-    let maxX = 860, maxY = 230;
-    Object.values(boxes).forEach(b => {
-      maxX = Math.max(maxX, b.x + b.w + 50);
-      maxY = Math.max(maxY, b.y + b.h + 30);
-    });
-    svg.setAttribute("viewBox", `0 0 ${maxX} ${maxY}`);
-    svg.setAttribute("height", String(Math.min(520, Math.max(230, maxY))));
+    svg.removeAttribute("viewBox");
+    document.getElementById("zoomLabel").textContent = Math.round(viewTransform.scale * 100) + "%";
 
     // 记录每个接口行的上下中心 Y
     const ifaceAnchor = {};
@@ -1798,7 +1801,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
       });
     });
 
-    let htmlParts = [];
+    let htmlParts = [`<g id="topoViewport" transform="translate(${viewTransform.x},${viewTransform.y}) scale(${viewTransform.scale})">`];
 
     // 1. 先画底层 veth 连线（平滑三次贝塞尔曲线）
     topoData.links.forEach((lk, lIdx) => {
@@ -1902,42 +1905,137 @@ INDEX_HTML = r"""<!DOCTYPE html>
       htmlParts.push(`</g>`);
     });
 
+    htmlParts.push(`</g>`);
     svg.innerHTML = htmlParts.join("");
+
+    if (!hasInitialFit && Object.keys(boxes).length > 0) {
+      hasInitialFit = true;
+      fitTopoToView(false);
+    }
   }
 
-  // SVG 节点鼠标拖拽定位
+  function fitTopoToView(rerender = true) {
+    const wrap = document.getElementById("topoCanvasWrap");
+    const svg = document.getElementById("topoSvg");
+    const hideHost = document.getElementById("hideIdleHostChk").checked;
+    const groupSel = document.getElementById("topoGroupSel");
+    const linkedNodes = new Set();
+    topoData.links.forEach(lk => { linkedNodes.add(lk.a.node); linkedNodes.add(lk.b.node); });
+    const baseNodes = topoData.nodes.filter(n => !(n.id === "host" && hideHost && !linkedNodes.has("host") && topoData.nodes.length > 1));
+    const comps = computeConnectedComponents(baseNodes, topoData.links);
+    const compMap = {};
+    comps.forEach(cIds => { compMap[cIds.slice().sort().join(",")] = new Set(cIds); });
+    const activeSet = compMap[groupSel.value] || null;
+    const vis = activeSet ? baseNodes.filter(n => activeSet.has(n.id)) : baseNodes;
+    if (!vis.length) return;
+
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    vis.forEach(n => {
+      const pos = nodePositions[n.id] || { x: 24, y: 24 };
+      const h = 32 + Math.max(1, buildNodeDisplayRows(n).length) * 26 + 10;
+      minX = Math.min(minX, pos.x);
+      minY = Math.min(minY, pos.y);
+      maxX = Math.max(maxX, pos.x + 276);
+      maxY = Math.max(maxY, pos.y + h);
+    });
+
+    const cw = wrap.clientWidth || 1000;
+    const ch = wrap.clientHeight || 380;
+    const contentW = Math.max(100, maxX - minX);
+    const contentH = Math.max(80, maxY - minY);
+    const pad = 32;
+    const scale = Math.min(1.05, Math.max(0.35, Math.min((cw - pad * 2) / contentW, (ch - pad * 2) / contentH)));
+    viewTransform.scale = Math.round(scale * 100) / 100;
+    viewTransform.x = Math.round((cw - contentW * viewTransform.scale) / 2 - minX * viewTransform.scale);
+    viewTransform.y = Math.round(Math.max(16, (ch - contentH * viewTransform.scale) / 2) - minY * viewTransform.scale);
+    if (rerender) renderTopologySvg();
+    else {
+      const vp = svg.querySelector("#topoViewport");
+      if (vp) vp.setAttribute("transform", `translate(${viewTransform.x},${viewTransform.y}) scale(${viewTransform.scale})`);
+      document.getElementById("zoomLabel").textContent = Math.round(viewTransform.scale * 100) + "%";
+    }
+  }
+
+  function adjustZoom(delta, centerClientX, centerClientY) {
+    const wrap = document.getElementById("topoCanvasWrap");
+    const rect = wrap.getBoundingClientRect();
+    const cx = centerClientX !== undefined ? (centerClientX - rect.left) : rect.width / 2;
+    const cy = centerClientY !== undefined ? (centerClientY - rect.top) : rect.height / 2;
+    const oldS = viewTransform.scale;
+    const newS = Math.min(2.2, Math.max(0.3, Math.round((oldS + delta) * 100) / 100));
+    if (newS === oldS) return;
+    viewTransform.x = Math.round(cx - (cx - viewTransform.x) * (newS / oldS));
+    viewTransform.y = Math.round(cy - (cy - viewTransform.y) * (newS / oldS));
+    viewTransform.scale = newS;
+    renderTopologySvg();
+  }
+
+  // SVG 无限画布：拖节点无任何空气墙限制 + 拖空白背景自由平移 + Ctrl+滚轮缩放
   (function initSvgDrag() {
+    const wrap = document.getElementById("topoCanvasWrap");
     const svg = document.getElementById("topoSvg");
     svg.addEventListener("mousedown", e => {
+      if (e.button !== 0) return;
       const hdr = e.target.closest(".topo-node-hdr");
-      if (!hdr) return;
-      const nodeId = hdr.dataset.node;
-      if (!nodePositions[nodeId]) return;
-      draggingNode = {
-        id: nodeId,
+      if (hdr) {
+        const nodeId = hdr.dataset.node;
+        if (!nodePositions[nodeId]) return;
+        draggingNode = {
+          id: nodeId,
+          startX: e.clientX,
+          startY: e.clientY,
+          origX: nodePositions[nodeId].x,
+          origY: nodePositions[nodeId].y
+        };
+        e.preventDefault();
+        return;
+      }
+      // 点击接口行时不触发平移
+      if (e.target.closest(".topo-iface-row")) return;
+      panningCanvas = {
         startX: e.clientX,
         startY: e.clientY,
-        origX: nodePositions[nodeId].x,
-        origY: nodePositions[nodeId].y
+        origPanX: viewTransform.x,
+        origPanY: viewTransform.y
       };
+      wrap.classList.add("panning");
       e.preventDefault();
     });
+
     window.addEventListener("mousemove", e => {
-      if (!draggingNode) return;
-      const dx = e.clientX - draggingNode.startX;
-      const dy = e.clientY - draggingNode.startY;
-      nodePositions[draggingNode.id] = {
-        x: Math.max(10, Math.round(draggingNode.origX + dx)),
-        y: Math.max(10, Math.round(draggingNode.origY + dy))
-      };
-      renderTopologySvg();
+      if (draggingNode) {
+        const dx = (e.clientX - draggingNode.startX) / viewTransform.scale;
+        const dy = (e.clientY - draggingNode.startY) / viewTransform.scale;
+        // 彻底取消 Math.max(10, ...) 左/上边界限制，全画布任意方向自由拖放！
+        nodePositions[draggingNode.id] = {
+          x: Math.round(draggingNode.origX + dx),
+          y: Math.round(draggingNode.origY + dy)
+        };
+        renderTopologySvg();
+      } else if (panningCanvas) {
+        viewTransform.x = Math.round(panningCanvas.origPanX + (e.clientX - panningCanvas.startX));
+        viewTransform.y = Math.round(panningCanvas.origPanY + (e.clientY - panningCanvas.startY));
+        const vp = svg.querySelector("#topoViewport");
+        if (vp) vp.setAttribute("transform", `translate(${viewTransform.x},${viewTransform.y}) scale(${viewTransform.scale})`);
+      }
     });
+
     window.addEventListener("mouseup", () => {
       if (draggingNode) {
         savePositions();
         draggingNode = null;
       }
+      if (panningCanvas) {
+        panningCanvas = null;
+        wrap.classList.remove("panning");
+      }
     });
+
+    wrap.addEventListener("wheel", e => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      adjustZoom(e.deltaY < 0 ? 0.1 : -0.1, e.clientX, e.clientY);
+    }, { passive: false });
   })();
 
   window.__selectTopoIface = (scope, ifname) => {
@@ -1981,12 +2079,16 @@ INDEX_HTML = r"""<!DOCTYPE html>
     e.target.classList.toggle("active", show);
   });
 
-  document.getElementById("hideIdleHostChk").addEventListener("change", renderTopologySvg);
-  document.getElementById("topoGroupSel").addEventListener("change", renderTopologySvg);
+  document.getElementById("hideIdleHostChk").addEventListener("change", () => { renderTopologySvg(); fitTopoToView(); });
+  document.getElementById("topoGroupSel").addEventListener("change", () => { renderTopologySvg(); fitTopoToView(); });
+  document.getElementById("fitViewBtn").addEventListener("click", () => fitTopoToView(true));
+  document.getElementById("zoomInBtn").addEventListener("click", () => adjustZoom(0.15));
+  document.getElementById("zoomOutBtn").addEventListener("click", () => adjustZoom(-0.15));
   document.getElementById("resetLayoutBtn").addEventListener("click", () => {
     nodePositions = {};
     localStorage.removeItem(POS_STORAGE_KEY);
     renderTopologySvg();
+    fitTopoToView(true);
   });
 
   document.getElementById("exportTopoBtn").addEventListener("click", () => {
