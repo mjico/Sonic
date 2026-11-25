@@ -27,6 +27,7 @@ import net_topo_builder as topo_builder
 
 TRAFFIC_GEN_SCRIPT = os.path.join(SCRIPT_DIR, "traffic-gen.py")
 LAB_A_SCRIPT = os.path.join(SCRIPT_DIR, "lacp-failover-lab.sh")
+LAB_L2_VLAN_SCRIPT = os.path.join(SCRIPT_DIR, "l2-dc-vlan-lab.sh")
 
 SYSLOG_PATH = "/var/log/syslog"
 SYSLOG_ROTATED = "/var/log/syslog.1"
@@ -419,6 +420,19 @@ def run_template_init(template_id: str) -> dict:
         if proc.returncode != 0:
             raise RuntimeError((proc.stderr or proc.stdout or "初始化失败").strip())
         return {"ok": True, "output": proc.stdout[-1500:]}
+    if template_id == "l2_dc_vlan":
+        if not os.path.exists(LAB_L2_VLAN_SCRIPT):
+            raise RuntimeError(f"未找到脚本: {LAB_L2_VLAN_SCRIPT}")
+        emit_lab_log("LAB_ACTION", ">>> [模板初始化] 正在构建双交换机 LACP Trunk + VLAN 10/20 二层数据中心拓扑...")
+        proc = subprocess.run(
+            ["bash", LAB_L2_VLAN_SCRIPT, "setup"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError((proc.stderr or proc.stdout or "初始化失败").strip())
+        return {"ok": True, "output": proc.stdout[-1500:]}
     raise ValueError(f"未知初始化模板: {template_id}")
 
 
@@ -676,13 +690,15 @@ INDEX_HTML = r"""<!DOCTYPE html>
         <span>快速配置模板：</span>
         <select id="tplSelect">
           <option value="">-- 自定义（当前自由配置） --</option>
+          <option value="l2_dc_vlan">模板：二层数据中心（双交换机 LACP Trunk + VLAN 10/20）</option>
           <option value="lab_a_multi">模板：实验 A（sw ↔ peer 双线 LAG · 32流负载均衡）</option>
           <option value="lab_a_single">模板：实验 A（单流对照 · 1条流固定走单线）</option>
           <option value="lab_b_vs">模板：实验 B（docker:vs PortChannel 与 Ethernet 口）</option>
           <option value="host_only">模板：WSL 本机网卡 (host)</option>
         </select>
-        <button id="applyTplBtn" class="primary">加载模板</button>
-        <button id="initLabABtn" title="若尚未创建实验 A 的 sw/peer 命名空间，可一键构建拓扑">初始化实验A拓扑</button>
+        <button id="applyTplBtn" class="primary" title="仅套用监控卡片与发流表单">加载配置</button>
+        <button id="initLabABtn" title="在 WSL 中重建实验 A (sw <-> peer)">重建实验A拓扑</button>
+        <button id="initL2VlanBtn" class="teal" title="在 WSL 中一键搭建 sw1/sw2 双交换机 LACP Trunk + VLAN 10/20 四台服务器拓扑">⚡ 一键搭建二层VLAN拓扑</button>
       </div>
       <div class="status-pill" id="statusPill">连接中...</div>
     </div>
@@ -714,7 +730,8 @@ INDEX_HTML = r"""<!DOCTYPE html>
           <button data-btab="veth">2. 连线 (veth) 与删口</button>
           <button data-btab="ip">3. IP 地址与静态路由</button>
           <button data-btab="lag">4. 组装 LACP LAG / 网桥</button>
-          <button data-btab="ping">5. Ping 连通性测试</button>
+          <button data-btab="vlan">5. 二层 VLAN 与 MAC 表</button>
+          <button data-btab="ping">6. Ping 连通性测试</button>
         </div>
 
         <!-- Tab 1: Namespace -->
@@ -801,7 +818,46 @@ INDEX_HTML = r"""<!DOCTYPE html>
           </div>
         </div>
 
-        <!-- Tab 5: Ping 测试 -->
+        <!-- Tab 5: 二层 VLAN 与 MAC 表 -->
+        <div class="btab-pane" id="btab-vlan">
+          <div class="row" style="margin-bottom:8px;">
+            <label style="color:#0b2545;">A. 交换机网桥端口 VLAN (Access / Trunk)：</label>
+            <select id="vlScopeSel"></select>
+            <label>网桥名：</label>
+            <input type="text" id="vlBrName" value="br0" style="width:76px;font-family:Consolas,monospace;">
+            <label>端口(含LAG)：</label>
+            <select id="vlPortSel"></select>
+            <select id="vlModeSel">
+              <option value="access">Access 接入模式 (打/剥 PVID)</option>
+              <option value="trunk">Trunk 干道模式 (带标签透传多 VLAN)</option>
+            </select>
+            <span id="vlAccessBox" class="row">
+              <label>VLAN ID：</label>
+              <input type="number" id="vlAccessVid" value="10" min="1" max="4094" style="width:72px;">
+            </span>
+            <span id="vlTrunkBox" class="row" style="display:none;">
+              <label>允许 VLAN 列表：</label>
+              <input type="text" id="vlTrunkList" value="10,20" placeholder="如 10,20,30-35" style="width:115px;font-family:Consolas,monospace;">
+            </span>
+            <button id="applyBridgeVlanBtn" class="primary">应用端口 VLAN</button>
+          </div>
+
+          <div class="row" style="margin-bottom:8px;padding-top:6px;border-top:1px dashed #cbd5e1;">
+            <label style="color:#0b2545;">B. 802.1Q 子接口 / SVI 三层网关：</label>
+            <label>父接口：</label>
+            <select id="subParentSel"></select>
+            <label>VLAN ID：</label>
+            <input type="number" id="subVidInput" value="10" min="1" max="4094" style="width:72px;">
+            <label>IP/掩码(可选)：</label>
+            <input type="text" id="subCidrInput" placeholder="如 10.10.0.254/24" style="width:140px;font-family:Consolas,monospace;">
+            <button id="createSubifBtn" class="teal">+ 创建 802.1Q 子接口</button>
+            <button id="refreshL2Btn" style="margin-left:auto;">🔄 查看该节点 VLAN 与 MAC 转发表 (FDB)</button>
+          </div>
+
+          <div id="l2TableBox" class="route-list" style="margin-top:6px;"></div>
+        </div>
+
+        <!-- Tab 6: Ping 测试 -->
         <div class="btab-pane" id="btab-ping">
           <div class="row">
             <label>发起空间：</label>
@@ -1147,6 +1203,27 @@ INDEX_HTML = r"""<!DOCTYPE html>
       logSourceSel.value = "docker:vs";
       searchInput.value = PRESET_PATTERNS.sonic;
       syncPresetActiveState();
+    } else if (tplId === "l2_dc_vlan") {
+      monitored = [
+        { scope: "netns:sw1", ifname: "sw1-po1" },
+        { scope: "netns:sw1", ifname: "sw1-p0" },
+        { scope: "netns:sw1", ifname: "sw1-p1" },
+        { scope: "netns:sw1", ifname: "sw1-ac10" },
+        { scope: "netns:sw2", ifname: "sw2-po1" },
+        { scope: "netns:h3", ifname: "h3-eth0" }
+      ];
+      saveMonitored();
+      if ([...tfTxScope.options].some(o => o.value === "netns:h1")) tfTxScope.value = "netns:h1";
+      if ([...tfSinkScope.options].some(o => o.value === "netns:h3")) tfSinkScope.value = "netns:h3";
+      tfSrcIp.value = "10.10.0.1";
+      tfDstIp.value = "10.10.0.2";
+      tfDstPort.value = "10000";
+      tfFlows.value = "32";
+      tfPps.value = "200";
+      tfSize.value = "128";
+      logSourceSel.value = "wsl";
+      searchInput.value = PRESET_PATTERNS.lag;
+      syncPresetActiveState();
     } else if (tplId === "host_only") {
       monitored = [];
       (envData.interfaces["host"] || []).filter(i => i.ifname !== "lo")
@@ -1177,14 +1254,51 @@ INDEX_HTML = r"""<!DOCTYPE html>
       });
       const data = await resp.json();
       if (!data.ok) alert("构建失败: " + (data.error || ""));
+      nodePositions = {};
+      localStorage.removeItem(POS_STORAGE_KEY);
       await refreshEnvironment();
+      await fetchTopology();
       document.getElementById("tplSelect").value = "lab_a_multi";
       applyTemplate("lab_a_multi");
     } catch (err) {
       alert("请求失败: " + err);
     } finally {
       btn.disabled = false;
-      btn.textContent = "初始化实验A拓扑";
+      btn.textContent = "重建实验A拓扑";
+    }
+  });
+
+  document.getElementById("initL2VlanBtn").addEventListener("click", async (e) => {
+    const btn = e.target;
+    btn.disabled = true;
+    btn.textContent = "搭建二层拓扑中...";
+    try {
+      const resp = await fetch("/api/template/init", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ template: "l2_dc_vlan" })
+      });
+      const data = await resp.json();
+      if (!data.ok) alert("构建失败: " + (data.error || ""));
+      // 为 6 节点二层数据中心拓扑设置清晰的三列对称默认坐标 (左主机 -> 中间两台交换机 -> 右主机)
+      nodePositions = {
+        "netns:h1":  { x: 24,  y: 20 },
+        "netns:h2":  { x: 24,  y: 155 },
+        "netns:sw1": { x: 345, y: 24 },
+        "netns:sw2": { x: 695, y: 24 },
+        "netns:h3":  { x: 1045, y: 20 },
+        "netns:h4":  { x: 1045, y: 155 }
+      };
+      savePositions();
+      await refreshEnvironment();
+      await fetchTopology();
+      document.getElementById("tplSelect").value = "l2_dc_vlan";
+      applyTemplate("l2_dc_vlan");
+    } catch (err) {
+      alert("请求失败: " + err);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "⚡ 一键搭建二层VLAN拓扑";
     }
   });
 
@@ -1543,21 +1657,35 @@ INDEX_HTML = r"""<!DOCTYPE html>
   }
 
   function buildNodeDisplayRows(node) {
-    // 将 master (team / bridge) 与其 slave 成员归组缩进排列
-    const masters = node.ifaces.filter(i => i.kind === "team" || i.kind === "bridge");
-    const used = new Set();
+    // 支持多层递归归属：bridge -> PortChannel(team) -> 物理口，以及父接口 -> 802.1Q 子接口
+    const byName = {};
+    node.ifaces.forEach(i => { byName[i.ifname] = i; });
+    const childrenMap = {};
+    const roots = [];
+
+    node.ifaces.forEach(i => {
+      const parent = i.master || i.parent_link || "";
+      if (parent && byName[parent] && parent !== i.ifname) {
+        (childrenMap[parent] = childrenMap[parent] || []).push(i);
+      } else {
+        roots.push(i);
+      }
+    });
+
+    // 让 bridge/team 排在前面
+    roots.sort((a, b) => {
+      const wa = (a.kind === "bridge" || a.kind === "team") ? 0 : 1;
+      const wb = (b.kind === "bridge" || b.kind === "team") ? 0 : 1;
+      return wa - wb;
+    });
+
     const rows = [];
-    masters.forEach(m => {
-      used.add(m.ifname);
-      rows.push({ ...m, indent: false, isMaster: true });
-      node.ifaces.filter(x => x.master === m.ifname).forEach(ch => {
-        used.add(ch.ifname);
-        rows.push({ ...ch, indent: true, isMaster: false });
-      });
-    });
-    node.ifaces.filter(i => !used.has(i.ifname)).forEach(i => {
-      rows.push({ ...i, indent: false, isMaster: false });
-    });
+    function walk(item, depth) {
+      const isMaster = item.kind === "bridge" || item.kind === "team";
+      rows.push({ ...item, depth, isMaster });
+      (childrenMap[item.ifname] || []).forEach(ch => walk(ch, depth + 1));
+    }
+    roots.forEach(r => walk(r, 0));
     return rows;
   }
 
@@ -1578,7 +1706,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
       return;
     }
 
-    const NODE_W = 250;
+    const NODE_W = 276;
     const HDR_H = 32;
     const ROW_H = 26;
     const PAD_B = 10;
@@ -1691,15 +1819,28 @@ INDEX_HTML = r"""<!DOCTYPE html>
           const rowBg = isSel ? "#dbeafe" : (r.isMaster ? "#fff9db" : "#f8fafc");
           const rowStroke = isSel ? "#1f6feb" : (r.isMaster ? "#fcc419" : "#e2e8f0");
           const dotColor = r.carrier ? "#2b8a3e" : "#e03131";
-          const prefix = r.indent ? "└ " : (r.kind === "team" ? "🔗 " : (r.kind === "bridge" ? "🌉 " : ""));
-          const ipLabel = r.ips && r.ips.length ? r.ips[0] : (r.kind === "team" || r.kind === "bridge" ? `[${r.kind}]` : "");
+          const depth = r.depth || 0;
+          const padLeft = 15 + depth * 11;
+          const icon = r.kind === "team" ? "🔗" : (r.kind === "bridge" ? "🌉" : (r.kind === "vlan" ? "🏷️" : ""));
+          const branch = depth > 0 ? "└ " : "";
+          let rightTag = "";
+          let rightColor = "#1f6feb";
+          if (r.ips && r.ips.length) {
+            rightTag = r.vlan_summary ? `${r.vlan_summary} ${r.ips[0]}` : r.ips[0];
+          } else if (r.vlan_summary) {
+            rightTag = r.vlan_summary;
+            rightColor = r.vlan_summary.startsWith("Access") ? "#0e7c66" : "#7048e8";
+          } else if (r.isMaster) {
+            rightTag = `[${r.kind}]`;
+            rightColor = "#a15c07";
+          }
 
           htmlParts.push(`<g class="topo-iface-row" onclick="window.__selectTopoIface('${escHtml(n.id)}','${escHtml(r.ifname)}')">`);
           htmlParts.push(`<rect class="if-bg" x="7" y="${ry}" width="${b.w - 14}" height="${ROW_H - 4}" rx="5" fill="${rowBg}" stroke="${rowStroke}"/>`);
-          htmlParts.push(`<circle cx="${r.indent ? 22 : 17}" cy="${ry + (ROW_H - 4)/2}" r="4" fill="${dotColor}"/>`);
-          htmlParts.push(`<text x="${r.indent ? 31 : 26}" y="${ry + 15}" fill="#0f172a" font-size="11.5" font-weight="${r.isMaster ? '700' : '600'}" font-family="Consolas,monospace">${escHtml(prefix + r.ifname)}</text>`);
-          if (ipLabel) {
-            htmlParts.push(`<text x="${b.w - 13}" y="${ry + 15}" text-anchor="end" fill="#1f6feb" font-size="11" font-family="Consolas,monospace">${escHtml(ipLabel)}</text>`);
+          htmlParts.push(`<circle cx="${padLeft}" cy="${ry + (ROW_H - 4)/2}" r="4" fill="${dotColor}"/>`);
+          htmlParts.push(`<text x="${padLeft + 8}" y="${ry + 15}" fill="#0f172a" font-size="11.2" font-weight="${r.isMaster ? '700' : '600'}" font-family="Consolas,monospace">${escHtml(branch + icon + r.ifname)}</text>`);
+          if (rightTag) {
+            htmlParts.push(`<text x="${b.w - 12}" y="${ry + 15}" text-anchor="end" fill="${rightColor}" font-size="10.5" font-weight="600" font-family="Consolas,monospace">${escHtml(rightTag)}</text>`);
           }
           htmlParts.push(`</g>`);
         });
@@ -1854,7 +1995,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
     if (!scopes.length) return;
     const opts = topoData.nodes.map(n => `<option value="${escHtml(n.id)}">${escHtml(n.id)}</option>`).join("");
 
-    ["vethScopeA", "vethScopeB", "delIfScope", "ipScopeSel", "aggScopeSel", "pingScopeSel"].forEach((id, idx) => {
+    ["vethScopeA", "vethScopeB", "delIfScope", "ipScopeSel", "aggScopeSel", "vlScopeSel", "pingScopeSel"].forEach((id, idx) => {
       const el = document.getElementById(id);
       const prev = el.value;
       el.innerHTML = opts;
@@ -1874,8 +2015,30 @@ INDEX_HTML = r"""<!DOCTYPE html>
 
     syncBuilderIfaceSelect(document.getElementById("delIfScope"), document.getElementById("delIfName"));
     syncBuilderIfaceSelect(document.getElementById("ipScopeSel"), document.getElementById("ipIfaceSel"));
+    syncVlanTabSelects();
     renderAggMemberCheckboxes();
     renderRouteList();
+  }
+
+  function syncVlanTabSelects() {
+    const sc = document.getElementById("vlScopeSel").value;
+    const node = topoData.nodes.find(n => n.id === sc);
+    const ifs = node ? node.ifaces : [];
+    const portCandidates = ifs.filter(i => i.kind !== "bridge" && i.kind !== "vlan" && i.slave_kind !== "team");
+    const vlPortSel = document.getElementById("vlPortSel");
+    const prevP = vlPortSel.value;
+    vlPortSel.innerHTML = portCandidates.length
+      ? portCandidates.map(i => `<option value="${escHtml(i.ifname)}">${escHtml(i.ifname + (i.vlan_summary ? " [" + i.vlan_summary + "]" : ""))}</option>`).join("")
+      : `<option value="">(无可用端口)</option>`;
+    if (portCandidates.some(i => i.ifname === prevP)) vlPortSel.value = prevP;
+
+    const subCandidates = ifs.filter(i => i.kind !== "vlan");
+    const subSel = document.getElementById("subParentSel");
+    const prevS = subSel.value;
+    subSel.innerHTML = subCandidates.length
+      ? subCandidates.map(i => `<option value="${escHtml(i.ifname)}">${escHtml(i.ifname)}</option>`).join("")
+      : `<option value="">(无父接口)</option>`;
+    if (subCandidates.some(i => i.ifname === prevS)) subSel.value = prevS;
   }
 
   document.getElementById("delIfScope").addEventListener("change", () => {
@@ -1886,6 +2049,76 @@ INDEX_HTML = r"""<!DOCTYPE html>
     renderRouteList();
   });
   document.getElementById("aggScopeSel").addEventListener("change", renderAggMemberCheckboxes);
+  document.getElementById("vlScopeSel").addEventListener("change", () => {
+    syncVlanTabSelects();
+    loadL2Tables();
+  });
+  document.getElementById("vlModeSel").addEventListener("change", e => {
+    const isAcc = e.target.value === "access";
+    document.getElementById("vlAccessBox").style.display = isAcc ? "inline-flex" : "none";
+    document.getElementById("vlTrunkBox").style.display = isAcc ? "none" : "inline-flex";
+  });
+
+  async function loadL2Tables() {
+    const sc = document.getElementById("vlScopeSel").value;
+    const box = document.getElementById("l2TableBox");
+    if (!sc) return;
+    try {
+      const resp = await fetch("/api/topo/l2?scope=" + encodeURIComponent(sc));
+      const data = await resp.json();
+      if (!data.ok) return;
+      const vStr = (data.vlans || []).map(v => {
+        const items = (v.vlans || []).map(x => {
+          const fl = (x.flags || []).includes("Egress Untagged") ? "U" : "T";
+          const pv = (x.flags || []).includes("PVID") ? "*" : "";
+          return `${x.vlan}${fl}${pv}`;
+        }).join(",");
+        return `<span class="route-tag"><b>${escHtml(v.ifname)}</b>: ${escHtml(items || "无")}</span>`;
+      }).join(" ");
+
+      const fStr = (data.fdb || []).map(f => {
+        const vl = f.vlan ? ` [V${f.vlan}]` : "";
+        return `<span class="route-tag" style="border-color:#96f2d7;background:#e6fcf5;">MAC ${escHtml(f.mac)} ➔ <b>${escHtml(f.ifname)}</b>${escHtml(vl)}</span>`;
+      }).join(" ");
+
+      box.innerHTML = `<div style="width:100%;margin-bottom:4px;"><span style="color:#5c6b7a;font-weight:600;">端口 VLAN 表 (U=剥标签 T=带标签 *=PVID)：</span> ${vStr || '<span style="color:#94a3b8;">暂无桥接端口</span>'}</div>`
+        + `<div style="width:100%;"><span style="color:#0e7c66;font-weight:600;">交换机动态 MAC 转发表 (FDB)：</span> ${fStr || '<span style="color:#94a3b8;">暂无动态学习到的主机 MAC（发流或 Ping 后自动学习）</span>'}</div>`;
+    } catch (_) {}
+  }
+
+  document.getElementById("refreshL2Btn").addEventListener("click", loadL2Tables);
+
+  document.getElementById("applyBridgeVlanBtn").addEventListener("click", async () => {
+    const scope = document.getElementById("vlScopeSel").value;
+    const br_name = document.getElementById("vlBrName").value.trim() || "br0";
+    const ifname = document.getElementById("vlPortSel").value;
+    const mode = document.getElementById("vlModeSel").value;
+    if (!ifname) return alert("请选择要配置的端口");
+    try {
+      const res = await postJson("/api/topo/vlan/port", {
+        scope,
+        br_name,
+        ifname,
+        mode,
+        access_vid: parseInt(document.getElementById("vlAccessVid").value || "10", 10),
+        trunk_vlans: document.getElementById("vlTrunkList").value.trim()
+      });
+      await afterTopoChange(`已配置 ${scope}/${ifname} 二层 ${mode.toUpperCase()} VLAN`, res);
+      await loadL2Tables();
+    } catch (e) { alert(e.message); }
+  });
+
+  document.getElementById("createSubifBtn").addEventListener("click", async () => {
+    const scope = document.getElementById("vlScopeSel").value;
+    const parent_if = document.getElementById("subParentSel").value;
+    const vlan_id = parseInt(document.getElementById("subVidInput").value || "10", 10);
+    const cidr = document.getElementById("subCidrInput").value.trim();
+    if (!parent_if) return alert("请选择父接口");
+    try {
+      const res = await postJson("/api/topo/vlan/subif", { scope, parent_if, vlan_id, cidr });
+      await afterTopoChange(`已创建 802.1Q 子接口 ${parent_if}.${vlan_id}`, res);
+    } catch (e) { alert(e.message); }
+  });
   document.getElementById("aggKindSel").addEventListener("change", e => {
     const isLag = e.target.value === "lag";
     document.getElementById("lacpExtraFields").style.display = isLag ? "inline-flex" : "none";
@@ -2067,6 +2300,9 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             self._send_json({"ok": True, **TRAFFIC_MGR.status()})
         elif parsed.path == "/api/topo":
             self._send_json(topo_builder.discover_topology())
+        elif parsed.path == "/api/topo/l2":
+            sc = params.get("scope", ["host"])[0]
+            self._send_json(topo_builder.query_l2_tables(sc))
         elif parsed.path == "/api/topo/export":
             script_body = topo_builder.export_topology_script().encode("utf-8")
             self.send_response(HTTPStatus.OK)
@@ -2141,6 +2377,23 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     str(body.get("br_name", "")),
                     list(body.get("members", [])),
                     cidr=str(body.get("cidr", "")),
+                ))
+            elif parsed.path == "/api/topo/vlan/port":
+                self._send_json(topo_builder.config_bridge_vlan_port(
+                    str(body.get("scope", "")),
+                    str(body.get("br_name", "br0")),
+                    str(body.get("ifname", "")),
+                    str(body.get("mode", "access")),
+                    int(body.get("access_vid", 10)),
+                    str(body.get("trunk_vlans", "10,20")),
+                ))
+            elif parsed.path == "/api/topo/vlan/subif":
+                self._send_json(topo_builder.create_vlan_subinterface(
+                    str(body.get("scope", "")),
+                    str(body.get("parent_if", "")),
+                    int(body.get("vlan_id", 10)),
+                    str(body.get("subif_name", "")),
+                    str(body.get("cidr", "")),
                 ))
             elif parsed.path == "/api/topo/ping":
                 self._send_json(topo_builder.run_ping_test(
