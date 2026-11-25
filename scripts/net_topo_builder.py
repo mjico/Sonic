@@ -49,6 +49,28 @@ def emit_topo_log(msg: str):
         pass
 
 
+def _pid_alive(pid_file: str) -> bool:
+    if not os.path.exists(pid_file):
+        return False
+    try:
+        pid = int(open(pid_file, "r", encoding="utf-8").read().strip())
+        if pid <= 0:
+            return False
+        os.kill(pid, 0)
+        return True
+    except Exception:
+        return False
+
+
+def _frr_daemons_state(ns_name: str) -> dict[str, bool]:
+    base = f"/var/run/frr/{ns_name}"
+    return {
+        "zebra": _pid_alive(f"{base}/zebra.pid"),
+        "ospfd": _pid_alive(f"{base}/ospfd.pid"),
+        "bgpd": _pid_alive(f"{base}/bgpd.pid"),
+    }
+
+
 def scope_prefix(scope: str) -> list[str]:
     if scope == "host":
         return []
@@ -141,6 +163,7 @@ def discover_topology() -> dict:
             "aliases": [],
             "ifaces": [],
             "routes": [],
+            "frr": _frr_daemons_state(sc["name"]) if sc["type"] == "netns" else {"zebra": False, "ospfd": False, "bgpd": False},
             "nsid_map": {},
         }
 
@@ -206,25 +229,36 @@ def discover_topology() -> dict:
 
                 for item in raw_links:
                     ifn = item.get("ifname", "")
-                    if not ifn or ifn == "lo":
+                    if not ifn:
                         continue
+                    if ifn == "lo":
+                        lo_extra_ips = [ip for ip in addr_map.get("lo", []) if not ip.startswith("127.")]
+                        if not lo_extra_ips:
+                            continue
                     flags = item.get("flags", [])
                     linfo = item.get("linkinfo") or {}
                     ldata = linfo.get("info_data") or {}
                     stats = item.get("stats64") or item.get("stats") or {}
                     tx_pkts = (stats.get("tx") or {}).get("packets", 0)
                     rx_pkts = (stats.get("rx") or {}).get("packets", 0)
-                    kind = linfo.get("info_kind") or item.get("link_type") or "device"
+                    kind = "loopback" if ifn == "lo" else (linfo.get("info_kind") or item.get("link_type") or "device")
                     slave_kind = linfo.get("info_slave_kind") or ""
                     master_if = item.get("master") or ""
-                    parent_link = item.get("link") if kind == "vlan" else ""
-                    vlan_id = ldata.get("id") if kind == "vlan" else None
+                    parent_link = item.get("link") if kind in ("vlan", "macvlan", "ipvlan") else ""
+                    vlan_id = ldata.get("id") if kind in ("vlan", "vxlan") else None
+                    vrf_table = ldata.get("table") if kind == "vrf" else None
                     vlan_filtering = (ldata.get("vlan_filtering") == 1) if kind == "bridge" else False
 
-                    # 生成可读的二层 VLAN 摘要标签 (如 Access V10 / Trunk V10,20)
+                    # 生成可读的二层/隧道/VRF摘要标签
                     bvlans = br_vlan_map.get(ifn, [])
                     vlan_summary = ""
-                    if kind == "vlan" and vlan_id is not None:
+                    if kind == "loopback":
+                        vlan_summary = "Router-ID"
+                    elif kind == "vxlan" and vlan_id is not None:
+                        vlan_summary = f"VXLAN VNI {vlan_id}"
+                    elif kind == "vrf" and vrf_table is not None:
+                        vlan_summary = f"VRF T{vrf_table}"
+                    elif kind == "vlan" and vlan_id is not None:
                         vlan_summary = f"802.1Q V{vlan_id}"
                     elif kind == "bridge" and vlan_filtering:
                         vlan_summary = "VLAN-SW"
@@ -248,6 +282,7 @@ def discover_topology() -> dict:
                             else:
                                 vlan_summary = f"Hyb V{all_v}"
 
+                    iface_ips = [ip for ip in addr_map.get(ifn, []) if not (ifn == "lo" and ip.startswith("127."))]
                     n["ifaces"].append({
                         "ifname": ifn,
                         "ifindex": item.get("ifindex"),
@@ -258,36 +293,51 @@ def discover_topology() -> dict:
                         "master": master_if,
                         "parent_link": parent_link or "",
                         "vlan_id": vlan_id,
+                        "vrf_table": vrf_table,
+                        "vxlan_remote": ldata.get("remote", "") if kind == "vxlan" else "",
+                        "vxlan_local": ldata.get("local", "") if kind == "vxlan" else "",
                         "vlan_filtering": vlan_filtering,
                         "bridge_vlans": bvlans,
                         "vlan_summary": vlan_summary,
                         "mtu": item.get("mtu", 1500),
                         "mac": item.get("address", ""),
                         "admin_up": "UP" in flags,
-                        "carrier": "LOWER_UP" in flags,
+                        "carrier": ("LOWER_UP" in flags) or (ifn == "lo" and "UP" in flags) or (kind in ("dummy", "vrf") and "UP" in flags),
                         "operstate": item.get("operstate", "UNKNOWN"),
-                        "ips": addr_map.get(ifn, []),
+                        "ips": iface_ips,
                         "tx": int(tx_pkts),
                         "rx": int(rx_pkts),
                     })
         except Exception:
             pass
 
-        # IPv4 路由表（剔除 link-local / 广播）
+        # IPv4 路由表（支持 connected / static / ospf / bgp 以及 ECMP nexthops 多路径解析）
         try:
             rp = subprocess.run(prefix + ["ip", "-j", "-4", "route", "show"], capture_output=True, text=True, timeout=2)
             if rp.returncode == 0 and rp.stdout.strip():
                 for r in json.loads(rp.stdout):
                     dst = r.get("dst", "")
-                    if r.get("protocol") == "kernel":
-                        # 保留但标记为直连路由
+                    proto = (r.get("protocol") or "").lower()
+                    if proto == "kernel":
                         rtype = "connected"
+                    elif proto in ("bgp", "ospf", "isis", "rip", "zebra"):
+                        rtype = proto
                     else:
                         rtype = "static"
+
+                    nhs = []
+                    for nh in r.get("nexthops") or []:
+                        nhs.append({
+                            "gateway": nh.get("gateway", ""),
+                            "dev": nh.get("dev", ""),
+                            "weight": nh.get("weight", 1),
+                        })
                     n["routes"].append({
                         "dst": dst,
                         "gateway": r.get("gateway", ""),
                         "dev": r.get("dev", ""),
+                        "metric": r.get("metric"),
+                        "nexthops": nhs,
                         "type": rtype,
                     })
         except Exception:
@@ -388,13 +438,14 @@ def delete_netns(name: str) -> dict:
     name = _check_name(name, "命名空间名")
     cmds: list[str] = []
     emit_topo_log(f">>> [搭建网络] 删除命名空间 netns:{name}")
-    # 先安全清理该 netns 内的残留进程（如 teamd）
+    # 先安全清理该 netns 内的残留进程（如 teamd / frr）
     p = subprocess.run(["ip", "netns", "pids", name], capture_output=True, text=True, timeout=2)
     if p.returncode == 0 and p.stdout.strip():
         pids = [x.strip() for x in p.stdout.splitlines() if x.strip().isdigit()]
         if pids:
             run_checked(["kill"] + pids, cmds, ignore_err=True)
     run_checked(["ip", "netns", "del", name], cmds)
+    subprocess.run(["rm", "-rf", f"/var/run/frr/{name}", f"/etc/frr/{name}"], capture_output=True)
     return {"ok": True, "cmds": cmds}
 
 
@@ -469,11 +520,18 @@ def config_ip(scope: str, ifname: str, action: str, cidr: str = "") -> dict:
     if action == "flush":
         emit_topo_log(f">>> [IP配置] 清空地址 {scope}/{ifname}")
         run_checked(prefix + ["ip", "-4", "addr", "flush", "dev", ifname], cmds)
+        if ifname == "lo":
+            run_checked(prefix + ["ip", "addr", "replace", "127.0.0.1/8", "dev", "lo"], cmds, ignore_err=True)
         return {"ok": True, "cmds": cmds}
 
     cidr = _check_cidr(cidr)
     if action == "replace":
         emit_topo_log(f">>> [IP配置] 设置地址 {scope}/{ifname} = {cidr}")
+        if ifname == "lo":
+            run_checked(prefix + ["ip", "-4", "addr", "flush", "dev", "lo"], cmds, ignore_err=True)
+            run_checked(prefix + ["ip", "addr", "replace", "127.0.0.1/8", "dev", "lo"], cmds, ignore_err=True)
+        else:
+            run_checked(prefix + ["ip", "-4", "addr", "flush", "dev", ifname], cmds, ignore_err=True)
         run_checked(prefix + ["ip", "addr", "replace", cidr, "dev", ifname], cmds)
         run_checked(prefix + ["ip", "link", "set", "dev", ifname, "up"], cmds, ignore_err=True)
     elif action == "add":
@@ -488,21 +546,53 @@ def config_ip(scope: str, ifname: str, action: str, cidr: str = "") -> dict:
     return {"ok": True, "cmds": cmds}
 
 
-def config_route(scope: str, action: str, dst: str, via: str = "", dev: str = "") -> dict:
+def config_route(
+    scope: str,
+    action: str,
+    dst: str,
+    via: str = "",
+    dev: str = "",
+    table: str = "",
+    nexthops: list[dict] | None = None,
+) -> dict:
     prefix = scope_prefix(scope)
     dst = _check_cidr(dst)
     cmds: list[str] = []
+    tbl_args: list[str] = []
+    if (table or "").strip():
+        tval = _check_name(str(table).strip(), "路由表号/名")
+        tbl_args = ["table", tval]
+
     if action == "replace":
-        cmd = prefix + ["ip", "route", "replace", dst]
-        if via.strip():
-            cmd += ["via", _check_ip(via)]
-        if dev.strip():
-            cmd += ["dev", _check_name(dev, "出接口")]
-        emit_topo_log(f">>> [路由配置] {scope}: {dst} via {via or '-'} dev {dev or '-'}")
+        cmd = prefix + ["ip", "route", "replace", dst] + tbl_args
+        if nexthops and len(nexthops) >= 1:
+            # ECMP 多下一跳语法: ip route replace <dst> nexthop via <ip1> [dev <d1>] weight <w1> nexthop via <ip2> ...
+            for nh in nexthops:
+                nh_via = (nh.get("via") or "").strip()
+                nh_dev = (nh.get("dev") or "").strip()
+                nh_w = max(1, min(int(nh.get("weight") or 1), 256))
+                if not nh_via and not nh_dev:
+                    continue
+                cmd.append("nexthop")
+                if nh_via:
+                    cmd += ["via", _check_ip(nh_via)]
+                if nh_dev:
+                    cmd += ["dev", _check_name(nh_dev, "出接口")]
+                cmd += ["weight", str(nh_w)]
+            emit_topo_log(f">>> [ECMP路由] {scope}: {dst} ({len(nexthops)} 条等价下一跳)")
+            # 自动开启三层转发与 ECMP 四层端口哈希
+            run_checked(prefix + ["sysctl", "-w", "net.ipv4.ip_forward=1"], cmds, ignore_err=True)
+            run_checked(prefix + ["sysctl", "-w", "net.ipv4.fib_multipath_hash_policy=1"], cmds, ignore_err=True)
+        else:
+            if via.strip():
+                cmd += ["via", _check_ip(via)]
+            if dev.strip():
+                cmd += ["dev", _check_name(dev, "出接口")]
+            emit_topo_log(f">>> [路由配置] {scope}: {dst} via {via or '-'} dev {dev or '-'}")
         run_checked(cmd, cmds)
     elif action == "del":
         emit_topo_log(f">>> [路由配置] 删除路由 {scope}: {dst}")
-        run_checked(prefix + ["ip", "route", "del", dst], cmds)
+        run_checked(prefix + ["ip", "route", "del", dst] + tbl_args, cmds)
     else:
         raise ValueError(f"不支持的路由操作: {action}")
     return {"ok": True, "cmds": cmds}
@@ -769,6 +859,509 @@ def run_ping_test(scope: str, target_ip: str, count: int = 3, src_ip: str = "") 
     }
 
 
+# ==================== 高阶 ip 命令工具箱 (ARP / 隧道 / VRF / 策略路由 / 转发开关) ====================
+SAFE_MAC_RE = re.compile(r"^[0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){5}$")
+
+
+def _check_mac(val: str) -> str:
+    val = (val or "").strip().lower()
+    if not SAFE_MAC_RE.match(val):
+        raise ValueError(f"非法的 MAC 地址 (需形如 02:11:22:33:44:55): {val!r}")
+    return val
+
+
+def query_ip_adv(scope: str) -> dict:
+    """查询指定节点的内核转发开关、ARP 邻居表 (ip neigh)、策略路由表 (ip rule)"""
+    prefix = scope_prefix(scope)
+    sysctls = {"ip_forward": 0, "ecmp_l4_hash": 0}
+    neighs = []
+    rules = []
+
+    try:
+        sp = subprocess.run(
+            prefix + ["sysctl", "-n", "net.ipv4.ip_forward", "net.ipv4.fib_multipath_hash_policy"],
+            capture_output=True, text=True, timeout=2,
+        )
+        if sp.returncode == 0:
+            vals = [x.strip() for x in sp.stdout.splitlines() if x.strip()]
+            if len(vals) >= 1 and vals[0].isdigit():
+                sysctls["ip_forward"] = int(vals[0])
+            if len(vals) >= 2 and vals[1].isdigit():
+                sysctls["ecmp_l4_hash"] = int(vals[1])
+    except Exception:
+        pass
+
+    try:
+        np = subprocess.run(prefix + ["ip", "-j", "-4", "neigh", "show"], capture_output=True, text=True, timeout=2)
+        if np.returncode == 0 and np.stdout.strip():
+            for item in json.loads(np.stdout):
+                st = item.get("state") or []
+                state_str = st[0] if isinstance(st, list) and st else str(st or "")
+                neighs.append({
+                    "ip": item.get("dst", ""),
+                    "dev": item.get("dev", ""),
+                    "mac": item.get("lladdr", ""),
+                    "state": state_str,
+                })
+    except Exception:
+        pass
+
+    try:
+        rp = subprocess.run(prefix + ["ip", "-j", "-4", "rule", "show"], capture_output=True, text=True, timeout=2)
+        if rp.returncode == 0 and rp.stdout.strip():
+            for item in json.loads(rp.stdout):
+                rules.append({
+                    "priority": item.get("priority", 0),
+                    "src": item.get("src", "all"),
+                    "dst": item.get("dst", "all"),
+                    "iif": item.get("iif", ""),
+                    "table": str(item.get("table", "")),
+                })
+    except Exception:
+        pass
+
+    return {"ok": True, "scope": scope, "sysctls": sysctls, "neighs": neighs, "rules": rules}
+
+
+def config_sysctl_router(scope: str, ip_forward: bool = True, ecmp_l4_hash: bool = True) -> dict:
+    prefix = scope_prefix(scope)
+    cmds: list[str] = []
+    emit_topo_log(f">>> [内核参数] {scope}: ip_forward={int(ip_forward)} fib_multipath_hash_policy={int(ecmp_l4_hash)}")
+    run_checked(prefix + ["sysctl", "-w", f"net.ipv4.ip_forward={1 if ip_forward else 0}"], cmds)
+    run_checked(prefix + ["sysctl", "-w", f"net.ipv4.fib_multipath_hash_policy={1 if ecmp_l4_hash else 0}"], cmds)
+    run_checked(prefix + ["sysctl", "-w", "net.ipv4.conf.all.rp_filter=0"], cmds, ignore_err=True)
+    return {"ok": True, "cmds": cmds}
+
+
+def config_neigh(scope: str, action: str, ip_addr: str = "", mac: str = "", dev: str = "") -> dict:
+    prefix = scope_prefix(scope)
+    cmds: list[str] = []
+    if action == "flush":
+        emit_topo_log(f">>> [ARP邻居] 清空 {scope} 的 IPv4 ARP 缓存")
+        run_checked(prefix + ["ip", "-4", "neigh", "flush", "all"], cmds)
+        return {"ok": True, "cmds": cmds}
+
+    ip_addr = _check_ip(ip_addr)
+    dev = _check_name(dev, "接口名")
+    if action == "replace":
+        mac = _check_mac(mac)
+        emit_topo_log(f">>> [ARP邻居] 静态绑定 {scope}: {ip_addr} -> {mac} ({dev})")
+        run_checked(prefix + ["ip", "neigh", "replace", ip_addr, "lladdr", mac, "nud", "permanent", "dev", dev], cmds)
+    elif action == "del":
+        emit_topo_log(f">>> [ARP邻居] 删除条目 {scope}: {ip_addr} ({dev})")
+        run_checked(prefix + ["ip", "neigh", "del", ip_addr, "dev", dev], cmds)
+    else:
+        raise ValueError(f"不支持的 ARP 操作: {action}")
+    return {"ok": True, "cmds": cmds}
+
+
+def create_adv_link(scope: str, kind: str, body: dict) -> dict:
+    """支持创建 VXLAN 隧道 / VRF 虚拟路由表 / Dummy 环回口 / 修改接口 MTU 与 MAC"""
+    prefix = scope_prefix(scope)
+    cmds: list[str] = []
+
+    if kind == "vxlan":
+        ifname = _check_name(body.get("ifname", "vxlan10"), "VXLAN 接口名")
+        vni = int(body.get("vni", 10))
+        if not (1 <= vni <= 16777215):
+            raise ValueError("VXLAN VNI 必须在 1~16777215 之间")
+        local_ip = _check_ip(body.get("local_ip", ""))
+        remote_ip = (body.get("remote_ip") or "").strip()
+        dstport = int(body.get("dstport") or 4789)
+        bridge_master = (body.get("bridge") or "").strip()
+        cidr = (body.get("cidr") or "").strip()
+
+        subprocess.run(["modprobe", "vxlan"], capture_output=True)
+        emit_topo_log(f">>> [VXLAN隧道] {scope}/{ifname} VNI={vni} local={local_ip} remote={remote_ip or 'any'}")
+        subprocess.run(prefix + ["ip", "link", "del", "dev", ifname], capture_output=True)
+        cmd = prefix + ["ip", "link", "add", ifname, "type", "vxlan", "id", str(vni), "local", local_ip, "dstport", str(dstport)]
+        if remote_ip:
+            cmd += ["remote", _check_ip(remote_ip)]
+        run_checked(cmd, cmds)
+        run_checked(prefix + ["ip", "link", "set", "dev", ifname, "up"], cmds)
+        if bridge_master:
+            br = _check_name(bridge_master, "网桥名")
+            run_checked(prefix + ["ip", "link", "set", "dev", ifname, "master", br], cmds)
+        if cidr:
+            run_checked(prefix + ["ip", "addr", "replace", _check_cidr(cidr), "dev", ifname], cmds)
+        return {"ok": True, "cmds": cmds}
+
+    if kind == "vrf":
+        ifname = _check_name(body.get("ifname", "vrf-blue"), "VRF 名称")
+        table_id = int(body.get("table_id", 100))
+        if not (1 <= table_id <= 65535):
+            raise ValueError("VRF 路由表号建议在 1~65535 (避开 253/254/255)")
+        bind_if = (body.get("bind_if") or "").strip()
+        subprocess.run(["modprobe", "vrf"], capture_output=True)
+        emit_topo_log(f">>> [VRF隔离] {scope}/{ifname} table={table_id}")
+        run_checked(prefix + ["ip", "link", "add", ifname, "type", "vrf", "table", str(table_id)], cmds, ignore_err=True)
+        run_checked(prefix + ["ip", "link", "set", "dev", ifname, "up"], cmds)
+        if bind_if:
+            bif = _check_name(bind_if, "绑定网口")
+            run_checked(prefix + ["ip", "link", "set", "dev", bif, "master", ifname], cmds)
+        return {"ok": True, "cmds": cmds}
+
+    if kind == "dummy":
+        ifname = _check_name(body.get("ifname", "lo0"), "Dummy 接口名")
+        cidr = (body.get("cidr") or "").strip()
+        subprocess.run(["modprobe", "dummy"], capture_output=True)
+        emit_topo_log(f">>> [Dummy逻辑口] {scope}/{ifname} cidr={cidr}")
+        run_checked(prefix + ["ip", "link", "add", ifname, "type", "dummy"], cmds, ignore_err=True)
+        run_checked(prefix + ["ip", "link", "set", "dev", ifname, "up"], cmds)
+        if cidr:
+            run_checked(prefix + ["ip", "addr", "replace", _check_cidr(cidr), "dev", ifname], cmds)
+        return {"ok": True, "cmds": cmds}
+
+    if kind == "mtu_mac":
+        ifname = _check_name(body.get("ifname", ""), "目标网口")
+        mtu = body.get("mtu")
+        mac = (body.get("mac") or "").strip()
+        cmd = prefix + ["ip", "link", "set", "dev", ifname]
+        if mtu:
+            mval = int(mtu)
+            if not (576 <= mval <= 9216):
+                raise ValueError("MTU 必须在 576~9216 之间")
+            cmd += ["mtu", str(mval)]
+        if mac:
+            cmd += ["address", _check_mac(mac)]
+        emit_topo_log(f">>> [链路属性] {scope}/{ifname} mtu={mtu or '-'} mac={mac or '-'}")
+        run_checked(cmd, cmds)
+        return {"ok": True, "cmds": cmds}
+
+    raise ValueError(f"未知高阶接口操作: {kind}")
+
+
+def config_ip_rule(scope: str, action: str, src: str = "", dst: str = "", iif: str = "", table: str = "100", priority: int = 0) -> dict:
+    prefix = scope_prefix(scope)
+    cmds: list[str] = []
+    tbl = _check_name(str(table).strip(), "路由表号")
+
+    if action == "add":
+        cmd = prefix + ["ip", "rule", "add"]
+        if src.strip() and src.strip() != "all":
+            cmd += ["from", _check_cidr(src) if "/" in src else _check_ip(src)]
+        if dst.strip() and dst.strip() != "all":
+            cmd += ["to", _check_cidr(dst) if "/" in dst else _check_ip(dst)]
+        if iif.strip():
+            cmd += ["iif", _check_name(iif, "入接口")]
+        cmd += ["table", tbl]
+        if int(priority or 0) > 0:
+            cmd += ["priority", str(int(priority))]
+        emit_topo_log(f">>> [策略路由] {scope}: 添加 ip rule -> table {tbl}")
+        run_checked(cmd, cmds)
+    elif action == "del":
+        prio = int(priority or 0)
+        if prio in (0, 32766, 32767):
+            raise ValueError("不能删除系统默认核心规则 (priority 0 / 32766 / 32767)")
+        cmd = prefix + ["ip", "rule", "del", "priority", str(prio)]
+        emit_topo_log(f">>> [策略路由] {scope}: 删除 ip rule priority {prio}")
+        run_checked(cmd, cmds)
+    else:
+        raise ValueError(f"不支持的策略路由操作: {action}")
+    return {"ok": True, "cmds": cmds}
+
+
+# ==================== OSPF / BGP 动态路由控制引擎 (基于 SONiC 同款 FRR) ====================
+def _require_netns_for_frr(scope: str) -> str:
+    if not scope.startswith("netns:"):
+        raise ValueError("为保护 WSL 宿主机默认网络，OSPF/BGP 动态路由守护进程仅允许在 netns:<节点> 命名空间中启动和配置")
+    ns = scope.split(":", 1)[1]
+    return _check_name(ns, "命名空间名")
+
+
+def ensure_frr_running(scope: str, cmds: list[str] | None = None) -> dict:
+    ns = _require_netns_for_frr(scope)
+    log_cmds = cmds if cmds is not None else []
+    prefix = ["ip", "netns", "exec", ns]
+
+    if not os.path.exists("/usr/lib/frr/zebra") or not os.path.exists("/usr/bin/vtysh"):
+        raise RuntimeError("WSL 中未检测到 FRR (/usr/lib/frr/zebra)，请先执行 apt install -y frr")
+
+    # 1. 自动打开三层路由转发、ECMP 四层哈希与宽松 rp_filter
+    run_checked(prefix + ["ip", "link", "set", "lo", "up"], log_cmds, ignore_err=True)
+    run_checked(prefix + ["sysctl", "-w", "net.ipv4.ip_forward=1"], log_cmds, ignore_err=True)
+    run_checked(prefix + ["sysctl", "-w", "net.ipv4.fib_multipath_hash_policy=1"], log_cmds, ignore_err=True)
+    run_checked(prefix + ["sysctl", "-w", "net.ipv4.conf.all.rp_filter=0"], log_cmds, ignore_err=True)
+
+    # 2. 初始化该 netns 专属隔离目录 (/var/run/frr/<ns> 与 /etc/frr/<ns>)
+    run_dir = f"/var/run/frr/{ns}"
+    etc_dir = f"/etc/frr/{ns}"
+    subprocess.run(["install", "-d", "-m", "775", "-o", "frr", "-g", "frr", run_dir], check=True)
+    subprocess.run(["install", "-d", "-m", "775", "-o", "frr", "-g", "frrvty", etc_dir], check=True)
+
+    frr_conf = f"{etc_dir}/frr.conf"
+    vty_conf = f"{etc_dir}/vtysh.conf"
+    if not os.path.exists(frr_conf):
+        with open(frr_conf, "w", encoding="utf-8") as f:
+            f.write("log syslog informational\n")
+        subprocess.run(["chown", "frr:frr", frr_conf], check=True)
+    if not os.path.exists(vty_conf):
+        with open(vty_conf, "w", encoding="utf-8") as f:
+            f.write("service integrated-vtysh-config\n")
+        subprocess.run(["chown", "frr:frrvty", vty_conf], check=True)
+
+    # 3. 幂等拉起 zebra / ospfd / bgpd
+    state = _frr_daemons_state(ns)
+    started_any = False
+    for daemon in ("zebra", "ospfd", "bgpd"):
+        if not state.get(daemon):
+            run_checked(prefix + [f"/usr/lib/frr/{daemon}", "-d", "-N", ns, "-A", "127.0.0.1"], log_cmds)
+            started_any = True
+
+    if started_any:
+        emit_topo_log(f">>> [FRR路由引擎] 已在 {scope} 启动 zebra + ospfd + bgpd")
+        import time as _t
+        _t.sleep(0.45)
+
+    return {"ok": True, "cmds": log_cmds, "daemons": _frr_daemons_state(ns)}
+
+
+def stop_frr(scope: str) -> dict:
+    ns = _require_netns_for_frr(scope)
+    cmds: list[str] = []
+    emit_topo_log(f">>> [FRR路由引擎] 停止 {scope} 的 FRR 动态路由进程")
+    for daemon in ("bgpd", "ospfd", "zebra"):
+        pf = f"/var/run/frr/{ns}/{daemon}.pid"
+        if _pid_alive(pf):
+            try:
+                pid = int(open(pf).read().strip())
+                run_checked(["kill", str(pid)], cmds, ignore_err=True)
+            except Exception:
+                pass
+    return {"ok": True, "cmds": cmds, "daemons": _frr_daemons_state(ns)}
+
+
+def _vtysh_exec(ns: str, cli_args: list[str], log_cmds: list[str]) -> str:
+    cmd = ["ip", "netns", "exec", ns, "vtysh", "-N", ns]
+    for c in cli_args:
+        cmd += ["-c", c]
+    return run_checked(cmd, log_cmds, timeout=6.0)
+
+
+def config_frr_ospf(
+    scope: str,
+    action: str = "add",
+    router_id: str = "",
+    network_cidr: str = "",
+    area: str = "0",
+    p2p_if: str = "",
+) -> dict:
+    ns = _require_netns_for_frr(scope)
+    cmds: list[str] = []
+    ensure_frr_running(scope, cmds)
+
+    if action == "clear":
+        emit_topo_log(f">>> [OSPF配置] {scope}: 关闭并清除 router ospf")
+        _vtysh_exec(ns, ["conf t", "no router ospf"], cmds)
+        return {"ok": True, "cmds": cmds}
+
+    area_clean = _check_name(str(area or "0").strip(), "OSPF Area")
+    vty_cmds = ["conf t"]
+    if p2p_if.strip():
+        ifn = _check_name(p2p_if.strip(), "点对点接口")
+        vty_cmds += [f"interface {ifn}", "ip ospf network point-to-point", "exit"]
+
+    vty_cmds.append("router ospf")
+    if router_id.strip():
+        vty_cmds.append(f"ospf router-id {_check_ip(router_id)}")
+
+    # 支持逗号/空格一次输入多个宣告网段 (如 10.0.0.0/24, 1.1.1.1/32)
+    nets = [x.strip() for x in re.split(r"[,\s]+", (network_cidr or "").strip()) if x.strip()]
+    for net in nets:
+        c = _check_cidr(net)
+        if action == "del_net":
+            vty_cmds.append(f"no network {c} area {area_clean}")
+        else:
+            vty_cmds.append(f"network {c} area {area_clean}")
+
+    emit_topo_log(f">>> [OSPF配置] {scope}: area={area_clean} networks={nets} router-id={router_id or 'auto'}")
+    _vtysh_exec(ns, vty_cmds, cmds)
+    return {"ok": True, "cmds": cmds}
+
+
+def config_frr_bgp(
+    scope: str,
+    action: str = "add",
+    asn: int = 65001,
+    router_id: str = "",
+    neighbor_ip: str = "",
+    remote_as: int = 65000,
+    network_cidr: str = "",
+    update_source: str = "",
+    ecmp_relax: bool = True,
+    redistribute_connected: bool = False,
+) -> dict:
+    ns = _require_netns_for_frr(scope)
+    local_as = int(asn)
+    if not (1 <= local_as <= 4294967295):
+        raise ValueError("BGP AS 号必须在 1~4294967295 之间")
+
+    cmds: list[str] = []
+    ensure_frr_running(scope, cmds)
+
+    if action == "clear":
+        emit_topo_log(f">>> [BGP配置] {scope}: 删除 router bgp {local_as}")
+        _vtysh_exec(ns, ["conf t", f"no router bgp {local_as}"], cmds)
+        return {"ok": True, "cmds": cmds}
+
+    if action == "del_peer":
+        peer = _check_ip(neighbor_ip)
+        emit_topo_log(f">>> [BGP配置] {scope} (AS {local_as}): 删除邻居 {peer}")
+        _vtysh_exec(ns, ["conf t", f"router bgp {local_as}", f"no neighbor {peer}"], cmds)
+        return {"ok": True, "cmds": cmds}
+
+    vty_cmds = [
+        "conf t",
+        f"router bgp {local_as}",
+        "no bgp ebgp-requires-policy",
+        "timers bgp 3 9",
+    ]
+    if router_id.strip():
+        vty_cmds.append(f"bgp router-id {_check_ip(router_id)}")
+    if ecmp_relax:
+        vty_cmds.append("bgp bestpath as-path multipath-relax")
+
+    peer_clean = ""
+    if neighbor_ip.strip():
+        peer_clean = _check_ip(neighbor_ip)
+        rem_as = int(remote_as)
+        if not (1 <= rem_as <= 4294967295):
+            raise ValueError("对端 AS 号不合法")
+        vty_cmds.append(f"neighbor {peer_clean} remote-as {rem_as}")
+        if update_source.strip():
+            vty_cmds.append(f"neighbor {peer_clean} update-source {_check_name(update_source.strip(), '更新源')}")
+
+    vty_cmds.append("address-family ipv4 unicast")
+    if ecmp_relax:
+        vty_cmds.append("maximum-paths 8")
+        vty_cmds.append("maximum-paths ibgp 8")
+    if peer_clean:
+        vty_cmds.append(f"neighbor {peer_clean} activate")
+    if redistribute_connected:
+        vty_cmds.append("redistribute connected")
+
+    nets = [x.strip() for x in re.split(r"[,\s]+", (network_cidr or "").strip()) if x.strip()]
+    for net in nets:
+        vty_cmds.append(f"network {_check_cidr(net)}")
+
+    emit_topo_log(f">>> [BGP配置] {scope}: AS {local_as} peer={peer_clean or '-'}({remote_as}) networks={nets}")
+    _vtysh_exec(ns, vty_cmds, cmds)
+    return {"ok": True, "cmds": cmds}
+
+
+def run_frr_vtysh(scope: str, raw_cli: str) -> dict:
+    ns = _require_netns_for_frr(scope)
+    lines = [ln.strip() for ln in (raw_cli or "").splitlines() if ln.strip() and not ln.strip().startswith("!")]
+    if not lines:
+        raise ValueError("请输入至少一条 vtysh 命令，例如 show ip route 或 show ip ospf neighbor")
+    cmds: list[str] = []
+    ensure_frr_running(scope, cmds)
+    out = _vtysh_exec(ns, lines, cmds)
+    return {"ok": True, "cmds": cmds, "output": out.strip() or "(执行成功，无额外回显)"}
+
+
+def query_frr_status(scope: str) -> dict:
+    if not scope.startswith("netns:"):
+        return {
+            "ok": True,
+            "supported": False,
+            "running": False,
+            "daemons": {"zebra": False, "ospfd": False, "bgpd": False},
+            "ospf_neighbors": [],
+            "bgp_asn": None,
+            "bgp_router_id": "",
+            "bgp_peers": [],
+            "running_config": "提示：请选择一个 netns:<节点>（如 Spine1 / leaf1）来启动和查看 OSPF / BGP 动态路由。",
+        }
+
+    ns = _require_netns_for_frr(scope)
+    daemons = _frr_daemons_state(ns)
+    running = any(daemons.values())
+    if not running:
+        return {
+            "ok": True,
+            "supported": True,
+            "running": False,
+            "daemons": daemons,
+            "ospf_neighbors": [],
+            "bgp_asn": None,
+            "bgp_router_id": "",
+            "bgp_peers": [],
+            "running_config": "(该节点尚未启动 FRR 路由守护进程；在上方下发任意 OSPF / BGP 配置或点击「启动路由引擎」即可自动拉起)",
+        }
+
+    prefix = ["ip", "netns", "exec", ns, "vtysh", "-N", ns]
+    ospf_list = []
+    bgp_peers = []
+    bgp_asn = None
+    bgp_rid = ""
+    run_cfg = ""
+
+    # 1. OSPF 邻居表 JSON
+    try:
+        op = subprocess.run(prefix + ["-c", "show ip ospf neighbor json"], capture_output=True, text=True, timeout=3)
+        if op.returncode == 0 and op.stdout.strip().startswith("{"):
+            odata = json.loads(op.stdout)
+            for nbr_id, entries in (odata.get("neighbors") or {}).items():
+                for e in entries:
+                    ospf_list.append({
+                        "router_id": nbr_id,
+                        "state": e.get("nbrState") or e.get("state") or "",
+                        "iface": e.get("ifaceName", ""),
+                        "address": e.get("ifaceAddress") or e.get("address") or "",
+                        "uptime": e.get("upTime", ""),
+                        "dead_time": e.get("deadTime", ""),
+                    })
+    except Exception:
+        pass
+
+    # 2. BGP Summary JSON
+    try:
+        bp = subprocess.run(prefix + ["-c", "show bgp ipv4 unicast summary json"], capture_output=True, text=True, timeout=3)
+        if bp.returncode == 0 and bp.stdout.strip().startswith("{"):
+            bdata = json.loads(bp.stdout)
+            bgp_asn = bdata.get("as")
+            bgp_rid = bdata.get("routerId", "")
+            for peer_ip, pinfo in (bdata.get("peers") or {}).items():
+                bgp_peers.append({
+                    "peer": peer_ip,
+                    "remote_as": pinfo.get("remoteAs"),
+                    "state": pinfo.get("state", ""),
+                    "pfx_rcd": pinfo.get("pfxRcd", 0),
+                    "pfx_snt": pinfo.get("pfxSnt", 0),
+                    "uptime": pinfo.get("peerUptime", ""),
+                    "msg_rcvd": pinfo.get("msgRcvd", 0),
+                    "msg_sent": pinfo.get("msgSent", 0),
+                })
+    except Exception:
+        pass
+
+    # 3. 当前 FRR Running Config (截取有效配置行)
+    try:
+        cp = subprocess.run(prefix + ["-c", "show running-config"], capture_output=True, text=True, timeout=3)
+        if cp.returncode == 0 and cp.stdout:
+            clean_lines = []
+            for ln in cp.stdout.splitlines():
+                if ln.startswith("Building configuration") or ln.startswith("Current configuration"):
+                    continue
+                clean_lines.append(ln)
+            run_cfg = "\n".join(clean_lines).strip()
+    except Exception:
+        pass
+
+    return {
+        "ok": True,
+        "supported": True,
+        "running": True,
+        "daemons": daemons,
+        "ospf_neighbors": ospf_list,
+        "bgp_asn": bgp_asn,
+        "bgp_router_id": bgp_rid,
+        "bgp_peers": bgp_peers,
+        "running_config": run_cfg,
+    }
+
+
 def export_topology_script() -> str:
     """将当前实时扫描到的 netns / bridge / team LAG / veth / IP / 静态路由导出为可重放的 .sh 脚本"""
     topo = discover_topology()
@@ -843,17 +1436,26 @@ def export_topology_script() -> str:
                     lines.append(f"{pfx}teamdctl {ifn} port config update {mq} {shlex.quote(pcfg)}")
                     lines.append(f"{pfx}teamdctl {ifn} port add {mq}")
 
-        # 802.1Q 子接口、桥接成员挂载、Bridge VLAN 表 + IP 地址
+        # 802.1Q 子接口 / Dummy / VRF / VXLAN、桥接成员挂载、Bridge VLAN 表 + IP 地址
         for iface in target_ifaces:
             ifn = shlex.quote(iface["ifname"])
-            if iface["kind"] == "vlan" and iface.get("parent_link") and iface.get("vlan_id"):
+            if iface["kind"] == "dummy":
+                lines.append(f"{pfx}ip link add {ifn} type dummy 2>/dev/null || true")
+            elif iface["kind"] == "vrf" and iface.get("vrf_table"):
+                lines.append(f"{pfx}ip link add {ifn} type vrf table {int(iface['vrf_table'])} 2>/dev/null || true")
+            elif iface["kind"] == "vxlan" and iface.get("vlan_id") and iface.get("vxlan_local"):
+                rem = f" remote {shlex.quote(iface['vxlan_remote'])}" if iface.get("vxlan_remote") else ""
+                lines.append(
+                    f"{pfx}ip link add {ifn} type vxlan id {int(iface['vlan_id'])} local {shlex.quote(iface['vxlan_local'])}{rem} dstport 4789"
+                )
+            elif iface["kind"] == "vlan" and iface.get("parent_link") and iface.get("vlan_id"):
                 pl = shlex.quote(iface["parent_link"])
                 vid = int(iface["vlan_id"])
                 lines.append(f"{pfx}bridge vlan add vid {vid} dev {pl} self 2>/dev/null || true")
                 lines.append(f"{pfx}ip link add link {pl} name {ifn} type vlan id {vid}")
             if iface.get("master") and iface["kind"] != "veth" and iface["kind"] == "team":
                 lines.append(f"{pfx}ip link set dev {ifn} master {shlex.quote(iface['master'])}")
-            elif iface.get("master") and iface.get("slave_kind") == "bridge":
+            elif iface.get("master") and iface.get("slave_kind") in ("bridge", "vrf"):
                 lines.append(f"{pfx}ip link set dev {ifn} master {shlex.quote(iface['master'])}")
             if iface["admin_up"] and iface.get("slave_kind") != "team":
                 lines.append(f"{pfx}ip link set dev {ifn} up")
@@ -869,17 +1471,44 @@ def export_topology_script() -> str:
                         extra += " untagged"
                     lines.append(f"{pfx}bridge vlan add vid {vid} dev {ifn}{extra}")
             for cidr in iface.get("ips", []):
-                lines.append(f"{pfx}ip addr replace {shlex.quote(cidr)} dev {ifn}")
+                lines.append(f"{pfx}ip addr add {shlex.quote(cidr)} dev {ifn} 2>/dev/null || {pfx}ip addr replace {shlex.quote(cidr)} dev {ifn}")
 
-        # 静态路由
+        # 静态路由 (含 ECMP 多下一跳)
         for r in n.get("routes", []):
             if r["type"] == "static":
                 rcmd = f"{pfx}ip route replace {shlex.quote(r['dst'])}"
-                if r.get("gateway"):
-                    rcmd += f" via {shlex.quote(r['gateway'])}"
-                if r.get("dev"):
-                    rcmd += f" dev {shlex.quote(r['dev'])}"
+                nhs = r.get("nexthops") or []
+                if nhs:
+                    for nh in nhs:
+                        rcmd += " nexthop"
+                        if nh.get("gateway"):
+                            rcmd += f" via {shlex.quote(nh['gateway'])}"
+                        if nh.get("dev"):
+                            rcmd += f" dev {shlex.quote(nh['dev'])}"
+                        rcmd += f" weight {int(nh.get('weight') or 1)}"
+                else:
+                    if r.get("gateway"):
+                        rcmd += f" via {shlex.quote(r['gateway'])}"
+                    if r.get("dev"):
+                        rcmd += f" dev {shlex.quote(r['dev'])}"
                 lines.append(rcmd)
+
+        # 若该 netns 启用了 FRR 动态路由，一并导出 FRR 配置重建片段
+        if n["type"] == "netns" and any((n.get("frr") or {}).values()):
+            st = query_frr_status(n["id"])
+            if st.get("running") and st.get("running_config"):
+                nsq = shlex.quote(n["name"])
+                lines.append(f"\n# --- FRR 动态路由 ({n['id']}) ---")
+                lines.append(f"{pfx}sysctl -w net.ipv4.ip_forward=1 >/dev/null")
+                lines.append(f"{pfx}sysctl -w net.ipv4.fib_multipath_hash_policy=1 >/dev/null")
+                lines.append(f"install -d -m 775 -o frr -g frr /var/run/frr/{nsq}")
+                lines.append(f"install -d -m 775 -o frr -g frrvty /etc/frr/{nsq}")
+                lines.append(f"cat << 'FRR_EOF' > /etc/frr/{nsq}/frr.conf\n{st['running_config']}\nFRR_EOF")
+                lines.append(f"echo 'service integrated-vtysh-config' > /etc/frr/{nsq}/vtysh.conf")
+                lines.append(f"chown frr:frr /etc/frr/{nsq}/frr.conf && chown frr:frrvty /etc/frr/{nsq}/vtysh.conf")
+                for dm in ("zebra", "ospfd", "bgpd"):
+                    lines.append(f"{pfx}/usr/lib/frr/{dm} -d -N {nsq} -A 127.0.0.1")
+                lines.append(f"sleep 0.5 && {pfx}vtysh -N {nsq} -f /etc/frr/{nsq}/frr.conf")
 
     lines.append("\necho '[OK] 拓扑恢复完成！'")
     return "\n".join(lines) + "\n"

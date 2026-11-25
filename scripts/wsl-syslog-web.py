@@ -48,6 +48,7 @@ NOISE_RE = re.compile(r"wsl-pro-service|packagekit|systemd-resolved|cron\[", re.
 
 PRESETS = {
     "lag": r"teamd|teammgrd|teamsyncd|tlm_teamd|portchannel|lacp|sw-eth|peer-eth|pc\d|LAB_ACTION|LINK_CTRL|TRAFFIC_CTRL|TOPO_BUILD",
+    "routing": r"zebra|ospfd|bgpd|frr|ospf|bgp|ADJCHANGE|Established|LAB_ACTION|LINK_CTRL|TOPO_BUILD",
     "sonic": r"teamd|teammgrd|teamsyncd|tlm_teamd|orchagent|syncd|portsyncd|swss|redis|bgpd",
     "kernel": r"kernel|veth|link|eth\d|PortChannel",
     "all": "",
@@ -465,9 +466,9 @@ def parse_syslog_line(raw_line: str, idx: int) -> dict:
         level = "action"
     elif any(k in lower for k in ["error", "err:", "failed", "fatal", "crit", "panic"]):
         level = "err"
-    elif any(k in lower for k in ['-> "current"', "went up", "carrier changed to up", "successfully started", "selected into aggregator", "enabling port"]):
+    elif any(k in lower for k in ['-> "current"', "went up", "carrier changed to up", "successfully started", "selected into aggregator", "enabling port", "established", "-> full", "to full"]):
         level = "ok"
-    elif any(k in lower for k in ["warn", '-> "expired"', '-> "defaulted"', '-> "disabled"', "went down", "carrier changed to down", "unselected from aggregator", "disabling port", "removed"]):
+    elif any(k in lower for k in ["warn", '-> "expired"', '-> "defaulted"', '-> "disabled"', "went down", "carrier changed to down", "unselected from aggregator", "disabling port", "removed", "notification", "neighbor down"]):
         level = "warn"
 
     return {"id": idx, "ts": short_ts, "tag": tag, "pid": pid, "msg": msg, "level": level, "raw": clean}
@@ -737,10 +738,12 @@ INDEX_HTML = r"""<!DOCTYPE html>
         <div class="btabs" id="builderTabs">
           <button data-btab="ns" class="active">1. 节点 (Namespace)</button>
           <button data-btab="veth">2. 连线 (veth) 与删口</button>
-          <button data-btab="ip">3. IP 地址与静态路由</button>
+          <button data-btab="ip">3. IP 与三层路由 (含 ECMP)</button>
           <button data-btab="lag">4. 组装 LACP LAG / 网桥</button>
           <button data-btab="vlan">5. 二层 VLAN 与 MAC 表</button>
-          <button data-btab="ping">6. Ping 连通性测试</button>
+          <button data-btab="routing">6. 🧭 OSPF / BGP 动态路由</button>
+          <button data-btab="ipadv">7. 🧰 高阶 ip 工具箱 (ARP/隧道/VRF/策略)</button>
+          <button data-btab="ping">8. 🏓 Ping 测试</button>
         </div>
 
         <!-- Tab 1: Namespace -->
@@ -777,25 +780,27 @@ INDEX_HTML = r"""<!DOCTYPE html>
           </div>
         </div>
 
-        <!-- Tab 3: IP 与静态路由 -->
+        <!-- Tab 3: IP 与三层静态路由 (支持 ECMP 多路径) -->
         <div class="btab-pane" id="btab-ip">
           <div class="row" style="margin-bottom:8px;">
-            <label>目标接口：</label>
+            <label>目标接口(含 lo)：</label>
             <select id="ipScopeSel"></select>
             <select id="ipIfaceSel"></select>
             <label>IPv4/掩码：</label>
-            <input type="text" id="ipCidrInput" placeholder="如 10.0.1.1/24" value="10.0.1.1/24" style="width:145px;font-family:Consolas,monospace;">
+            <input type="text" id="ipCidrInput" placeholder="如 10.0.1.1/24 或 1.1.1.1/32" value="10.0.1.1/24" style="width:165px;font-family:Consolas,monospace;">
             <button id="ipReplaceBtn" class="primary">设置覆盖 (replace)</button>
             <button id="ipAddBtn">+ 追加多 IP</button>
             <button id="ipFlushBtn" class="danger">清空该口 IP</button>
           </div>
           <div class="row">
-            <label>静态路由（同上空间）：</label>
-            <input type="text" id="rtDstInput" placeholder="目的网段 如 10.0.2.0/24 或 default" style="width:205px;font-family:Consolas,monospace;">
-            <label>下一跳 via：</label>
-            <input type="text" id="rtViaInput" placeholder="如 10.0.1.254" style="width:130px;font-family:Consolas,monospace;">
+            <label>静态/ECMP路由：</label>
+            <input type="text" id="rtDstInput" placeholder="目的网段 如 10.0.2.0/24 或 default" style="width:195px;font-family:Consolas,monospace;">
+            <label title="填 1 个 IP 为单下一跳；用逗号填多个 IP (如 172.16.1.1, 172.16.2.1) 自动生成内核三层 ECMP 多路径！">下一跳 via(可逗号填多个组ECMP)：</label>
+            <input type="text" id="rtViaInput" placeholder="如 10.0.1.254 或 172.16.1.1,172.16.2.1" style="width:225px;font-family:Consolas,monospace;">
             <label>出接口(可选)：</label>
-            <input type="text" id="rtDevInput" placeholder="可留空" style="width:105px;font-family:Consolas,monospace;">
+            <input type="text" id="rtDevInput" placeholder="可留空" style="width:92px;font-family:Consolas,monospace;">
+            <label title="配合步骤 7 的 ip rule 策略路由使用，留空写入默认 main 表">路由表(可选)：</label>
+            <input type="text" id="rtTableInput" placeholder="默认 main" style="width:76px;font-family:Consolas,monospace;">
             <button id="rtAddBtn" class="teal">+ 添加/更新路由</button>
           </div>
           <div class="route-list" id="routeListBox"></div>
@@ -866,7 +871,140 @@ INDEX_HTML = r"""<!DOCTYPE html>
           <div id="l2TableBox" class="route-list" style="margin-top:6px;"></div>
         </div>
 
-        <!-- Tab 6: Ping 测试 -->
+        <!-- Tab 6: OSPF / BGP 动态路由 (SONiC 同款 FRR 引擎) -->
+        <div class="btab-pane" id="btab-routing">
+          <div class="row" style="margin-bottom:8px;padding-bottom:6px;border-bottom:1px solid #e2e8f0;">
+            <label style="color:#0b2545;">路由器节点 (netns)：</label>
+            <select id="frrScopeSel"></select>
+            <span id="frrDaemonBadges" style="font-size:12px;font-family:Consolas,monospace;padding:2px 8px;border-radius:6px;background:#f1f5f9;color:#5c6b7a;">检测中...</span>
+            <button id="frrStartBtn" class="teal">▶ 启动 FRR 引擎</button>
+            <button id="frrStopBtn" class="danger">⏹ 停止 FRR</button>
+            <button id="frrRefreshBtn" style="margin-left:auto;">🔄 刷新邻居状态与配置</button>
+          </div>
+
+          <!-- A. OSPF -->
+          <div class="row" style="margin-bottom:8px;">
+            <label style="color:#a15c07;min-width:68px;">🅰 OSPF：</label>
+            <label>Router-ID(可选)：</label>
+            <input type="text" id="ospfRidInput" placeholder="如 1.1.1.1" style="width:105px;font-family:Consolas,monospace;">
+            <label>宣告网段(可逗号填多个)：</label>
+            <input type="text" id="ospfNetInput" placeholder="如 10.0.0.0/16, 1.1.1.1/32" value="10.0.0.0/16" style="width:210px;font-family:Consolas,monospace;">
+            <label>Area：</label>
+            <input type="text" id="ospfAreaInput" value="0" style="width:52px;font-family:Consolas,monospace;">
+            <label title="将某直连口设为 point-to-point 可跳过 40 秒 DR 选举，秒级进入 Full 状态">点对点快收敛口(可选)：</label>
+            <input type="text" id="ospfP2pIfInput" placeholder="如 eth0" style="width:76px;font-family:Consolas,monospace;">
+            <button id="ospfApplyBtn" class="primary">+ 宣告 OSPF</button>
+            <button id="ospfClearBtn" class="danger" title="执行 no router ospf">清除 OSPF</button>
+          </div>
+
+          <!-- B. BGP -->
+          <div class="row" style="margin-bottom:8px;padding-top:6px;border-top:1px dashed #cbd5e1;">
+            <label style="color:#7048e8;min-width:68px;">🅱 BGP：</label>
+            <label>本端 AS：</label>
+            <input type="number" id="bgpAsnInput" value="65101" min="1" max="4294967295" style="width:82px;">
+            <label>Router-ID(可选)：</label>
+            <input type="text" id="bgpRidInput" placeholder="如 1.1.1.1" style="width:100px;font-family:Consolas,monospace;">
+            <label>邻居 IP：</label>
+            <input type="text" id="bgpPeerIpInput" placeholder="如 172.16.1.1" style="width:118px;font-family:Consolas,monospace;">
+            <label>对端 AS：</label>
+            <input type="number" id="bgpRemoteAsInput" value="65000" min="1" max="4294967295" style="width:82px;">
+            <label>宣告网段(可选)：</label>
+            <input type="text" id="bgpNetInput" placeholder="如 10.10.1.0/24" style="width:145px;font-family:Consolas,monospace;">
+            <label title="开启 maximum-paths 8 与 multipath-relax，自动合成跨 Spine 等价多路径路由"><input type="checkbox" id="bgpEcmpChk" checked> ECMP多路径</label>
+            <label title="自动把本节点所有直连网段注入 BGP (redistribute connected)"><input type="checkbox" id="bgpRedistChk"> 重分发直连</label>
+            <button id="bgpApplyBtn" class="primary">+ 应用 BGP</button>
+            <button id="bgpDelPeerBtn" title="删除上方填写的单个 BGP 邻居">删该邻居</button>
+            <button id="bgpClearBtn" class="danger" title="删除整个 router bgp 实例">清除 BGP</button>
+          </div>
+
+          <!-- C. 原生 vtysh 交互命令行 -->
+          <div class="row" style="margin-bottom:8px;padding-top:6px;border-top:1px dashed #cbd5e1;">
+            <label style="color:#0e7c66;">💻 vtysh 终端：</label>
+            <input type="text" id="vtyshCmdInput" value="show ip route" placeholder="输入任意交换机/FRR命令，如 show ip ospf neighbor 或 show bgp ipv4 unicast" style="flex:1;min-width:240px;font-family:Consolas,monospace;">
+            <button id="runVtyshBtn" class="teal">执行 vtysh</button>
+            <button class="vty-quick" data-vcmd="show ip route">查路由表</button>
+            <button class="vty-quick" data-vcmd="show ip ospf neighbor detail">OSPF详情</button>
+            <button class="vty-quick" data-vcmd="show bgp ipv4 unicast">BGP路由库(RIB)</button>
+          </div>
+
+          <!-- D. 实时邻居状态看板与配置预览 -->
+          <div id="frrStatusBox" style="background:#fff;border:1px solid #cbd5e1;border-radius:6px;padding:8px 10px;font-size:12px;font-family:Consolas,monospace;"></div>
+        </div>
+
+        <!-- Tab 7: 高阶 ip 命令工具箱 (转发开关 / ARP / 隧道 / VRF / 策略路由) -->
+        <div class="btab-pane" id="btab-ipadv">
+          <div class="row" style="margin-bottom:8px;padding-bottom:6px;border-bottom:1px solid #e2e8f0;">
+            <label style="color:#0b2545;">目标空间：</label>
+            <select id="advScopeSel"></select>
+            <span id="advSysctlBadge" style="font-size:12px;font-family:Consolas,monospace;padding:2px 8px;border-radius:6px;background:#f1f5f9;">加载中...</span>
+            <button id="enableL3FwdBtn" class="teal" title="执行 sysctl net.ipv4.ip_forward=1 与 fib_multipath_hash_policy=1">⚡ 一键开启三层路由转发 + ECMP 四层哈希</button>
+            <button id="disableL3FwdBtn" title="关闭 ip_forward=0 (模拟纯主机不转发)">关闭三层转发</button>
+            <button id="refreshAdvBtn" style="margin-left:auto;">🔄 刷新 ARP 与策略表</button>
+          </div>
+
+          <!-- A. ARP 邻居表 (ip neigh) -->
+          <div class="row" style="margin-bottom:8px;">
+            <label style="color:#0b2545;">1. ARP 邻居表 (ip neigh)：</label>
+            <select id="arpDevSel"></select>
+            <input type="text" id="arpIpInput" placeholder="IP 如 10.0.1.2" style="width:125px;font-family:Consolas,monospace;">
+            <input type="text" id="arpMacInput" placeholder="MAC 如 02:11:22:33:44:55" style="width:165px;font-family:Consolas,monospace;">
+            <button id="arpBindBtn" class="primary">+ 绑定静态 ARP</button>
+            <button id="arpFlushBtn" class="danger">清空全部 ARP 缓存</button>
+          </div>
+
+          <!-- B. 隧道 / VRF / Dummy / 改 MTU&MAC (ip link) -->
+          <div class="row" style="margin-bottom:8px;padding-top:6px;border-top:1px dashed #cbd5e1;">
+            <label style="color:#0b2545;">2. 高阶虚拟口 (ip link)：</label>
+            <select id="advLinkKindSel">
+              <option value="vxlan">🚇 VXLAN 隧道接口 (跨三层大二层)</option>
+              <option value="vrf">🗂️ VRF 虚拟路由转发 (多租户路由表隔离)</option>
+              <option value="dummy">🔹 Dummy 环回逻辑口 (Router-ID / VIP)</option>
+              <option value="mtu_mac">🔧 修改现有网口 MTU / MAC 地址</option>
+            </select>
+
+            <span id="advBoxVxlan" class="row">
+              <input type="text" id="vxName" value="vxlan10" placeholder="接口名" style="width:86px;font-family:Consolas,monospace;">
+              <label>VNI：</label><input type="number" id="vxVni" value="10" min="1" max="16777215" style="width:72px;">
+              <label>本端VTEP IP：</label><input type="text" id="vxLocal" placeholder="如 1.1.1.1" style="width:110px;font-family:Consolas,monospace;">
+              <label>对端VTEP IP：</label><input type="text" id="vxRemote" placeholder="如 2.2.2.2" style="width:110px;font-family:Consolas,monospace;">
+              <label>挂入网桥(可选)：</label><input type="text" id="vxBridge" placeholder="如 br0" style="width:70px;font-family:Consolas,monospace;">
+            </span>
+
+            <span id="advBoxVrf" class="row" style="display:none;">
+              <input type="text" id="vrfName" value="vrf-blue" placeholder="VRF名" style="width:92px;font-family:Consolas,monospace;">
+              <label>Table号：</label><input type="number" id="vrfTable" value="100" min="1" max="65535" style="width:76px;">
+              <label>顺便绑入网口(可选)：</label><select id="vrfBindIfSel"></select>
+            </span>
+
+            <span id="advBoxDummy" class="row" style="display:none;">
+              <input type="text" id="dmName" value="lo0" placeholder="接口名" style="width:82px;font-family:Consolas,monospace;">
+              <label>IP/掩码(可选)：</label><input type="text" id="dmCidr" value="10.255.0.1/32" style="width:140px;font-family:Consolas,monospace;">
+            </span>
+
+            <span id="advBoxMtu" class="row" style="display:none;">
+              <label>目标口：</label><select id="mtuIfSel"></select>
+              <label>MTU：</label><input type="number" id="mtuVal" value="1500" min="576" max="9216" style="width:82px;">
+              <label>新MAC(可选)：</label><input type="text" id="macVal" placeholder="留空不改" style="width:155px;font-family:Consolas,monospace;">
+            </span>
+
+            <button id="applyAdvLinkBtn" class="primary">执行创建/修改</button>
+          </div>
+
+          <!-- C. 策略路由 PBR (ip rule) -->
+          <div class="row" style="margin-bottom:8px;padding-top:6px;border-top:1px dashed #cbd5e1;">
+            <label style="color:#0b2545;">3. 策略路由 PBR (ip rule)：</label>
+            <label>源网段 from：</label><input type="text" id="ruleSrcInput" placeholder="如 10.10.1.0/24" style="width:130px;font-family:Consolas,monospace;">
+            <label>目的网段 to(可选)：</label><input type="text" id="ruleDstInput" placeholder="留空为 all" style="width:120px;font-family:Consolas,monospace;">
+            <label>入接口 iif(可选)：</label><input type="text" id="ruleIifInput" placeholder="如 eth0" style="width:82px;font-family:Consolas,monospace;">
+            <label>查路由表 table：</label><input type="text" id="ruleTableInput" value="100" style="width:68px;font-family:Consolas,monospace;">
+            <label>优先级(可选)：</label><input type="number" id="rulePrioInput" value="1000" min="1" max="32765" style="width:76px;">
+            <button id="addRuleBtn" class="teal">+ 添加策略规则</button>
+          </div>
+
+          <div id="ipAdvTablesBox" class="route-list" style="margin-top:6px;"></div>
+        </div>
+
+        <!-- Tab 8: Ping 测试 -->
         <div class="btab-pane" id="btab-ping">
           <div class="row">
             <label>发起空间：</label>
@@ -960,6 +1098,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
         <label style="margin-left:6px;">正则模板（点击填入下方输入框）：</label>
         <div class="row" id="presetGroup">
           <button data-preset="lag" class="active">LAG / teamd</button>
+          <button data-preset="routing">路由 (OSPF/BGP)</button>
           <button data-preset="sonic">SONiC 全组件</button>
           <button data-preset="kernel">内核 / 网口</button>
           <button data-preset="all">全部日志（清空）</button>
@@ -1018,6 +1157,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
 <script>
   const PRESET_PATTERNS = {
     lag: "teamd|teammgrd|teamsyncd|tlm_teamd|portchannel|lacp|sw-eth|peer-eth|pc\\d|LAB_ACTION|LINK_CTRL|TRAFFIC_CTRL|TOPO_BUILD",
+    routing: "zebra|ospfd|bgpd|frr|ospf|bgp|ADJCHANGE|Established|LAB_ACTION|LINK_CTRL|TOPO_BUILD",
     sonic: "teamd|teammgrd|teamsyncd|tlm_teamd|orchagent|syncd|portsyncd|swss|redis|bgpd",
     kernel: "kernel|veth|link|eth\\d|PortChannel",
     all: ""
@@ -1731,16 +1871,16 @@ INDEX_HTML = r"""<!DOCTYPE html>
       }
     });
 
-    // 让 bridge/team 排在前面
+    // 让 bridge/team/vrf 排在前面
     roots.sort((a, b) => {
-      const wa = (a.kind === "bridge" || a.kind === "team") ? 0 : 1;
-      const wb = (b.kind === "bridge" || b.kind === "team") ? 0 : 1;
+      const wa = (a.kind === "bridge" || a.kind === "team" || a.kind === "vrf") ? 0 : 1;
+      const wb = (b.kind === "bridge" || b.kind === "team" || b.kind === "vrf") ? 0 : 1;
       return wa - wb;
     });
 
     const rows = [];
     function walk(item, depth) {
-      const isMaster = item.kind === "bridge" || item.kind === "team";
+      const isMaster = item.kind === "bridge" || item.kind === "team" || item.kind === "vrf";
       rows.push({ ...item, depth, isMaster });
       (childrenMap[item.ifname] || []).forEach(ch => walk(ch, depth + 1));
     }
@@ -1907,12 +2047,17 @@ INDEX_HTML = r"""<!DOCTYPE html>
       const hdrColor = n.type === "docker" ? "#0e7c66" : (n.type === "netns" ? "#0b2545" : "#475569");
       const aliasTxt = n.aliases && n.aliases.length ? ` (+${n.aliases.join(",")})` : "";
 
+      const frrOn = n.frr && (n.frr.zebra || n.frr.ospfd || n.frr.bgpd);
       htmlParts.push(`<g transform="translate(${b.x},${b.y})">`);
       htmlParts.push(`<rect width="${b.w}" height="${b.h}" rx="9" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>`);
       htmlParts.push(`<g class="topo-node-hdr" data-node="${escHtml(n.id)}">`);
       htmlParts.push(`<rect width="${b.w}" height="${HDR_H}" rx="9" fill="${hdrColor}"/>`);
       htmlParts.push(`<rect y="${HDR_H - 9}" width="${b.w}" height="9" fill="${hdrColor}"/>`);
       htmlParts.push(`<text x="12" y="20" fill="#ffffff" font-size="13" font-weight="700" font-family="Consolas,monospace">${escHtml(n.id + aliasTxt)}</text>`);
+      if (frrOn) {
+        htmlParts.push(`<rect x="${b.w - 46}" y="7" width="36" height="17" rx="5" fill="#12b886"/>`);
+        htmlParts.push(`<text x="${b.w - 28}" y="19" text-anchor="middle" fill="#ffffff" font-size="10" font-weight="700" font-family="Consolas,monospace">FRR</text>`);
+      }
       htmlParts.push(`</g>`);
 
       if (!b.rows.length) {
@@ -1927,7 +2072,8 @@ INDEX_HTML = r"""<!DOCTYPE html>
           const dotColor = r.carrier ? "#2b8a3e" : "#e03131";
           const depth = r.depth || 0;
           const padLeft = 15 + depth * 11;
-          const icon = r.kind === "team" ? "🔗" : (r.kind === "bridge" ? "🌉" : (r.kind === "vlan" ? "🏷️" : ""));
+          const iconMap = { team: "🔗", bridge: "🌉", vlan: "🏷️", vxlan: "🚇", vrf: "🗂️", loopback: "🎯", dummy: "🔹" };
+          const icon = iconMap[r.kind] || "";
           const branch = depth > 0 ? "└ " : "";
           let rightTag = "";
           let rightColor = "#1f6feb";
@@ -2101,7 +2247,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
     const ipIf = document.getElementById("ipIfaceSel");
     if ([...ipSc.options].some(o => o.value === scope)) {
       ipSc.value = scope;
-      syncBuilderIfaceSelect(ipSc, ipIf);
+      syncBuilderIfaceSelect(ipSc, ipIf, true);
       if ([...ipIf.options].some(o => o.value === ifname)) ipIf.value = ifname;
       renderRouteList();
     }
@@ -2109,7 +2255,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
     const delIf = document.getElementById("delIfName");
     if ([...delSc.options].some(o => o.value === scope)) {
       delSc.value = scope;
-      syncBuilderIfaceSelect(delSc, delIf);
+      syncBuilderIfaceSelect(delSc, delIf, false);
       if ([...delIf.options].some(o => o.value === ifname)) delIf.value = ifname;
     }
   };
@@ -2119,6 +2265,9 @@ INDEX_HTML = r"""<!DOCTYPE html>
     document.getElementById("toggleBuilderBtn").classList.add("active");
     document.querySelectorAll("#builderTabs button").forEach(b => b.classList.toggle("active", b.dataset.btab === tabId));
     document.querySelectorAll(".btab-pane").forEach(p => p.classList.toggle("active", p.id === "btab-" + tabId));
+    if (tabId === "vlan") loadL2Tables();
+    else if (tabId === "routing") loadFrrStatus();
+    else if (tabId === "ipadv") loadIpAdvTables();
   }
 
   document.getElementById("builderTabs").addEventListener("click", e => {
@@ -2168,10 +2317,13 @@ INDEX_HTML = r"""<!DOCTYPE html>
     window.location.href = "/api/topo/export";
   });
 
-  function syncBuilderIfaceSelect(scopeSelEl, ifaceSelEl) {
+  function syncBuilderIfaceSelect(scopeSelEl, ifaceSelEl, includeLo = false) {
     const sc = scopeSelEl.value;
     const node = topoData.nodes.find(n => n.id === sc);
-    const ifs = node ? node.ifaces : [];
+    let ifs = node ? [...node.ifaces] : [];
+    if (includeLo && !ifs.some(i => i.ifname === "lo")) {
+      ifs.push({ ifname: "lo", ips: ["回环/Router-ID"] });
+    }
     if (!ifs.length) {
       ifaceSelEl.innerHTML = `<option value="">(无网口)</option>`;
       return;
@@ -2210,13 +2362,30 @@ INDEX_HTML = r"""<!DOCTYPE html>
       box.innerHTML = `<span style="color:#94a3b8;">当前空间暂无 IPv4 路由条目</span>`;
       return;
     }
-    box.innerHTML = `<span style="color:#5c6b7a;font-weight:600;">当前路由表：</span>` + node.routes.map(r => {
-      const via = r.gateway ? ` via ${r.gateway}` : "";
-      const dev = r.dev ? ` dev ${r.dev}` : "";
+    box.innerHTML = `<span style="color:#5c6b7a;font-weight:600;">当前内核路由表：</span>` + node.routes.map(r => {
+      const nhs = r.nexthops || [];
+      let pathTxt = "";
+      if (nhs.length > 0) {
+        const parts = nhs.map(h => `${h.gateway ? "via " + h.gateway : ""}${h.dev ? "@" + h.dev : ""}`);
+        pathTxt = ` [ECMP×${nhs.length}: ${parts.join(" | ")}]`;
+      } else {
+        pathTxt = (r.gateway ? ` via ${r.gateway}` : "") + (r.dev ? ` dev ${r.dev}` : "");
+      }
+      let badge = "";
+      let tagStyle = "";
+      if (r.type === "bgp") {
+        badge = `<b style="color:#7048e8;">[BGP]</b> `;
+        tagStyle = `style="border-color:#d0bfff;background:#f3f0ff;"`;
+      } else if (r.type === "ospf") {
+        badge = `<b style="color:#d9480f;">[OSPF]</b> `;
+        tagStyle = `style="border-color:#ffd8a8;background:#fff9db;"`;
+      } else if (r.type === "static") {
+        badge = `<b style="color:#0e7c66;">[静态]</b> `;
+      }
       const delBtn = r.type === "static"
         ? `<button class="mini-del" onclick="window.__delRoute('${escHtml(sc)}','${escHtml(r.dst)}')" title="删除该静态路由">×</button>`
         : "";
-      return `<span class="route-tag">${escHtml(r.dst + via + dev)}${delBtn}</span>`;
+      return `<span class="route-tag" ${tagStyle}>${badge}${escHtml(r.dst + pathTxt)}${delBtn}</span>`;
     }).join("");
   }
 
@@ -2225,8 +2394,9 @@ INDEX_HTML = r"""<!DOCTYPE html>
     if (!scopes.length) return;
     const opts = topoData.nodes.map(n => `<option value="${escHtml(n.id)}">${escHtml(n.id)}</option>`).join("");
 
-    ["vethScopeA", "vethScopeB", "delIfScope", "ipScopeSel", "aggScopeSel", "vlScopeSel", "pingScopeSel"].forEach((id, idx) => {
+    ["vethScopeA", "vethScopeB", "delIfScope", "ipScopeSel", "aggScopeSel", "vlScopeSel", "advScopeSel", "pingScopeSel"].forEach((id, idx) => {
       const el = document.getElementById(id);
+      if (!el) return;
       const prev = el.value;
       el.innerHTML = opts;
       if (scopes.includes(prev)) el.value = prev;
@@ -2234,7 +2404,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
       else if (idx === 1 && scopes.length > 2) el.value = scopes[2];
     });
 
-    // 删除 netns 下拉框只列 netns 类型
+    // 删除 netns 与 FRR 路由器节点下拉框只列 netns 类型
     const delNsSel = document.getElementById("delNsSel");
     const prevDelNs = delNsSel.value;
     const nsNodes = topoData.nodes.filter(n => n.type === "netns");
@@ -2243,9 +2413,22 @@ INDEX_HTML = r"""<!DOCTYPE html>
       : `<option value="">(无自定义 netns)</option>`;
     if (nsNodes.some(n => n.name === prevDelNs)) delNsSel.value = prevDelNs;
 
-    syncBuilderIfaceSelect(document.getElementById("delIfScope"), document.getElementById("delIfName"));
-    syncBuilderIfaceSelect(document.getElementById("ipScopeSel"), document.getElementById("ipIfaceSel"));
+    const frrSel = document.getElementById("frrScopeSel");
+    if (frrSel) {
+      const prevFrr = frrSel.value;
+      frrSel.innerHTML = nsNodes.length
+        ? nsNodes.map(n => {
+            const on = n.frr && (n.frr.zebra || n.frr.ospfd || n.frr.bgpd) ? " [FRR运行中]" : "";
+            return `<option value="${escHtml(n.id)}">${escHtml(n.id + on)}</option>`;
+          }).join("")
+        : `<option value="">(请先在步骤1创建 netns 节点)</option>`;
+      if (nsNodes.some(n => n.id === prevFrr)) frrSel.value = prevFrr;
+    }
+
+    syncBuilderIfaceSelect(document.getElementById("delIfScope"), document.getElementById("delIfName"), false);
+    syncBuilderIfaceSelect(document.getElementById("ipScopeSel"), document.getElementById("ipIfaceSel"), true);
     syncVlanTabSelects();
+    syncIpAdvSelects();
     renderAggMemberCheckboxes();
     renderRouteList();
   }
@@ -2272,10 +2455,10 @@ INDEX_HTML = r"""<!DOCTYPE html>
   }
 
   document.getElementById("delIfScope").addEventListener("change", () => {
-    syncBuilderIfaceSelect(document.getElementById("delIfScope"), document.getElementById("delIfName"));
+    syncBuilderIfaceSelect(document.getElementById("delIfScope"), document.getElementById("delIfName"), false);
   });
   document.getElementById("ipScopeSel").addEventListener("change", () => {
-    syncBuilderIfaceSelect(document.getElementById("ipScopeSel"), document.getElementById("ipIfaceSel"));
+    syncBuilderIfaceSelect(document.getElementById("ipScopeSel"), document.getElementById("ipIfaceSel"), true);
     renderRouteList();
   });
   document.getElementById("aggScopeSel").addEventListener("change", renderAggMemberCheckboxes);
@@ -2422,14 +2605,24 @@ INDEX_HTML = r"""<!DOCTYPE html>
 
   document.getElementById("rtAddBtn").addEventListener("click", async () => {
     try {
-      const res = await postJson("/api/topo/route", {
+      const rawVia = document.getElementById("rtViaInput").value.trim();
+      const rawDev = document.getElementById("rtDevInput").value.trim();
+      const rawTbl = document.getElementById("rtTableInput").value.trim();
+      const viaParts = rawVia.split(/[,\s]+/).map(s => s.trim()).filter(Boolean);
+      const payload = {
         scope: document.getElementById("ipScopeSel").value,
         action: "replace",
         dst: document.getElementById("rtDstInput").value.trim(),
-        via: document.getElementById("rtViaInput").value.trim(),
-        dev: document.getElementById("rtDevInput").value.trim()
-      });
-      await afterTopoChange("已更新静态路由", res);
+        table: rawTbl
+      };
+      if (viaParts.length > 1) {
+        payload.nexthops = viaParts.map(v => ({ via: v, dev: rawDev, weight: 1 }));
+      } else {
+        payload.via = viaParts[0] || "";
+        payload.dev = rawDev;
+      }
+      const res = await postJson("/api/topo/route", payload);
+      await afterTopoChange(viaParts.length > 1 ? `已配置 ECMP 等价多路径路由 (${viaParts.length} 下一跳)` : "已更新静态路由", res);
     } catch (e) { alert(e.message); }
   });
 
@@ -2478,6 +2671,331 @@ INDEX_HTML = r"""<!DOCTYPE html>
     }
   });
 
+  // ==================== Tab 6: OSPF / BGP 动态路由 (FRR) ====================
+  async function loadFrrStatus() {
+    const sc = document.getElementById("frrScopeSel").value;
+    const badge = document.getElementById("frrDaemonBadges");
+    const box = document.getElementById("frrStatusBox");
+    if (!sc) {
+      badge.textContent = "未选择节点";
+      box.innerHTML = `<span style="color:#94a3b8;">请先在步骤 1 创建至少一个 netns 路由器节点</span>`;
+      return;
+    }
+    try {
+      const resp = await fetch("/api/topo/frr?scope=" + encodeURIComponent(sc));
+      const data = await resp.json();
+      if (!data.ok) return;
+      const d = data.daemons || {};
+      const dot = ok => ok ? `<b style="color:#2b8a3e;">●</b>` : `<span style="color:#94a3b8;">○</span>`;
+      badge.innerHTML = `${dot(d.zebra)} zebra &nbsp; ${dot(d.ospfd)} ospfd &nbsp; ${dot(d.bgpd)} bgpd`;
+
+      if (!data.running) {
+        box.innerHTML = `<span style="color:#64748b;">${escHtml(data.running_config || "FRR 未启动")}</span>`;
+        return;
+      }
+
+      const ospfHtml = (data.ospf_neighbors || []).length
+        ? data.ospf_neighbors.map(n => {
+            const full = String(n.state).toLowerCase().includes("full");
+            const bg = full ? "#e6fcf5" : "#fff9db";
+            const bd = full ? "#63e6be" : "#ffd8a8";
+            return `<span class="route-tag" style="background:${bg};border-color:${bd};"><b>OSPF邻居 ${escHtml(n.router_id)}</b> [${escHtml(n.state)}] via ${escHtml(n.address)} (${escHtml(n.iface)}) up=${escHtml(n.uptime)}</span>`;
+          }).join(" ")
+        : `<span style="color:#94a3b8;">暂无 OSPF 邻居（请确保直连两端网段都宣告进同一 Area）</span>`;
+
+      const bgpHead = data.bgp_asn ? `(本端 AS ${data.bgp_asn}, Router-ID ${escHtml(data.bgp_router_id || "-")}) ` : "";
+      const bgpHtml = (data.bgp_peers || []).length
+        ? data.bgp_peers.map(p => {
+            const est = p.state === "Established";
+            const bg = est ? "#f3f0ff" : "#fff5f5";
+            const bd = est ? "#b197fc" : "#ffc9c9";
+            const stTxt = est ? `<b style="color:#2b8a3e;">Established (收${p.pfx_rcd}/发${p.pfx_snt}条)</b>` : `<b style="color:#c92a2a;">${escHtml(p.state)}</b>`;
+            return `<span class="route-tag" style="background:${bg};border-color:${bd};"><b>Peer ${escHtml(p.peer)}</b> (AS ${p.remote_as}) ➔ ${stTxt} up=${escHtml(p.uptime || "-")}</span>`;
+          }).join(" ")
+        : `<span style="color:#94a3b8;">暂无 BGP 邻居会话</span>`;
+
+      box.innerHTML =
+        `<div style="margin-bottom:5px;"><span style="color:#d9480f;font-weight:700;">🅰 OSPF 邻居状态：</span>${ospfHtml}</div>` +
+        `<div style="margin-bottom:5px;"><span style="color:#7048e8;font-weight:700;">🅱 BGP 邻居状态 ${escHtml(bgpHead)}：</span>${bgpHtml}</div>` +
+        `<details style="margin-top:6px;"><summary style="cursor:pointer;color:#1f6feb;font-weight:600;">📄 展开查看当前节点 FRR running-config</summary>` +
+        `<pre style="margin:6px 0 0;padding:8px;background:#0d1b2a;color:#e2e8f0;border-radius:6px;max-height:180px;overflow:auto;">${escHtml(data.running_config || "")}</pre></details>`;
+    } catch (_) {}
+  }
+
+  document.getElementById("frrScopeSel").addEventListener("change", loadFrrStatus);
+  document.getElementById("frrRefreshBtn").addEventListener("click", loadFrrStatus);
+
+  document.getElementById("frrStartBtn").addEventListener("click", async () => {
+    const scope = document.getElementById("frrScopeSel").value;
+    if (!scope) return;
+    try {
+      const res = await postJson("/api/topo/frr/ctrl", { scope, action: "start" });
+      await afterTopoChange(`已启动 ${scope} 的 FRR (zebra/ospfd/bgpd)`, res);
+      await loadFrrStatus();
+    } catch (e) { alert(e.message); }
+  });
+
+  document.getElementById("frrStopBtn").addEventListener("click", async () => {
+    const scope = document.getElementById("frrScopeSel").value;
+    if (!scope) return;
+    try {
+      const res = await postJson("/api/topo/frr/ctrl", { scope, action: "stop" });
+      await afterTopoChange(`已停止 ${scope} 的 FRR 路由引擎`, res);
+      await loadFrrStatus();
+    } catch (e) { alert(e.message); }
+  });
+
+  document.getElementById("ospfApplyBtn").addEventListener("click", async () => {
+    const scope = document.getElementById("frrScopeSel").value;
+    if (!scope) return alert("请选择 netns 路由器节点");
+    try {
+      const res = await postJson("/api/topo/frr/ospf", {
+        scope,
+        action: "add",
+        router_id: document.getElementById("ospfRidInput").value.trim(),
+        network_cidr: document.getElementById("ospfNetInput").value.trim(),
+        area: document.getElementById("ospfAreaInput").value.trim() || "0",
+        p2p_if: document.getElementById("ospfP2pIfInput").value.trim()
+      });
+      await afterTopoChange(`已下发 ${scope} OSPF 配置`, res);
+      await loadFrrStatus();
+    } catch (e) { alert(e.message); }
+  });
+
+  document.getElementById("ospfClearBtn").addEventListener("click", async () => {
+    const scope = document.getElementById("frrScopeSel").value;
+    if (!scope) return;
+    try {
+      const res = await postJson("/api/topo/frr/ospf", { scope, action: "clear" });
+      await afterTopoChange(`已清除 ${scope} OSPF 配置`, res);
+      await loadFrrStatus();
+    } catch (e) { alert(e.message); }
+  });
+
+  async function doBgpAction(action) {
+    const scope = document.getElementById("frrScopeSel").value;
+    if (!scope) return alert("请选择 netns 路由器节点");
+    try {
+      const res = await postJson("/api/topo/frr/bgp", {
+        scope,
+        action,
+        asn: parseInt(document.getElementById("bgpAsnInput").value || "65101", 10),
+        router_id: document.getElementById("bgpRidInput").value.trim(),
+        neighbor_ip: document.getElementById("bgpPeerIpInput").value.trim(),
+        remote_as: parseInt(document.getElementById("bgpRemoteAsInput").value || "65000", 10),
+        network_cidr: document.getElementById("bgpNetInput").value.trim(),
+        ecmp_relax: document.getElementById("bgpEcmpChk").checked,
+        redistribute_connected: document.getElementById("bgpRedistChk").checked
+      });
+      await afterTopoChange(`已更新 ${scope} BGP 配置`, res);
+      await loadFrrStatus();
+    } catch (e) { alert(e.message); }
+  }
+  document.getElementById("bgpApplyBtn").addEventListener("click", () => doBgpAction("add"));
+  document.getElementById("bgpDelPeerBtn").addEventListener("click", () => doBgpAction("del_peer"));
+  document.getElementById("bgpClearBtn").addEventListener("click", () => doBgpAction("clear"));
+
+  async function execVtyshCmd(rawCmd) {
+    const scope = document.getElementById("frrScopeSel").value;
+    if (!scope) return alert("请选择 netns 路由器节点");
+    try {
+      const res = await postJson("/api/topo/frr/vtysh", { scope, cli: rawCmd });
+      showCmdEcho(`${scope} vtysh 回显`, res.output);
+      await fetchTopology();
+      await loadFrrStatus();
+    } catch (e) { alert(e.message); }
+  }
+  document.getElementById("runVtyshBtn").addEventListener("click", () => {
+    execVtyshCmd(document.getElementById("vtyshCmdInput").value);
+  });
+  document.getElementById("vtyshCmdInput").addEventListener("keydown", e => {
+    if (e.key === "Enter") execVtyshCmd(e.target.value);
+  });
+  document.querySelectorAll(".vty-quick").forEach(btn => {
+    btn.addEventListener("click", () => {
+      document.getElementById("vtyshCmdInput").value = btn.dataset.vcmd;
+      execVtyshCmd(btn.dataset.vcmd);
+    });
+  });
+
+  // ==================== Tab 7: 高阶 ip 命令工具箱 ====================
+  function syncIpAdvSelects() {
+    const scEl = document.getElementById("advScopeSel");
+    if (!scEl) return;
+    syncBuilderIfaceSelect(scEl, document.getElementById("arpDevSel"), false);
+    syncBuilderIfaceSelect(scEl, document.getElementById("mtuIfSel"), false);
+    const node = topoData.nodes.find(n => n.id === scEl.value);
+    const ifs = node ? node.ifaces.filter(i => i.kind !== "vrf") : [];
+    const bindSel = document.getElementById("vrfBindIfSel");
+    const prev = bindSel.value;
+    bindSel.innerHTML = `<option value="">(暂不绑口)</option>` + ifs.map(i => `<option value="${escHtml(i.ifname)}">${escHtml(i.ifname)}</option>`).join("");
+    if (ifs.some(i => i.ifname === prev)) bindSel.value = prev;
+  }
+
+  async function loadIpAdvTables() {
+    const sc = document.getElementById("advScopeSel").value;
+    const badge = document.getElementById("advSysctlBadge");
+    const box = document.getElementById("ipAdvTablesBox");
+    if (!sc) return;
+    try {
+      const resp = await fetch("/api/topo/ip-adv?scope=" + encodeURIComponent(sc));
+      const data = await resp.json();
+      if (!data.ok) return;
+      const fw = data.sysctls && data.sysctls.ip_forward === 1;
+      const l4 = data.sysctls && data.sysctls.ecmp_l4_hash === 1;
+      badge.innerHTML = `三层转发: <b style="color:${fw ? '#2b8a3e' : '#c92a2a'}">${fw ? 'ON(1)' : 'OFF(0)'}</b> · ECMP四层哈希: <b style="color:${l4 ? '#2b8a3e' : '#a15c07'}">${l4 ? 'L4(1)' : 'L3(0)'}</b>`;
+
+      const arpHtml = (data.neighs || []).length
+        ? data.neighs.map(n => {
+            const ok = n.state === "REACHABLE" || n.state === "PERMANENT";
+            const bd = ok ? "#63e6be" : "#cbd5e1";
+            return `<span class="route-tag" style="border-color:${bd};"><b>${escHtml(n.ip)}</b> ➔ ${escHtml(n.mac || "(未解析)")} @${escHtml(n.dev)} [${escHtml(n.state)}]` +
+              `<button class="mini-del" onclick="window.__delNeigh('${escHtml(sc)}','${escHtml(n.ip)}','${escHtml(n.dev)}')" title="删除该 ARP 条目">×</button></span>`;
+          }).join(" ")
+        : `<span style="color:#94a3b8;">当前 ARP 缓存为空（Ping 通信后自动学习）</span>`;
+
+      const ruleHtml = (data.rules || []).map(r => {
+        const core = r.priority === 0 || r.priority === 32766 || r.priority === 32767;
+        const cond = `from ${r.src}${r.dst && r.dst !== 'all' ? ' to ' + r.dst : ''}${r.iif ? ' iif ' + r.iif : ''}`;
+        const del = !core ? `<button class="mini-del" onclick="window.__delRule('${escHtml(sc)}',${r.priority})" title="删除该策略规则">×</button>` : "";
+        return `<span class="route-tag" style="${core ? 'opacity:0.75;' : 'border-color:#91a7ff;background:#edf2ff;'}"><b>#${r.priority}</b>: ${escHtml(cond)} ➔ <b>table ${escHtml(r.table)}</b>${del}</span>`;
+      }).join(" ");
+
+      box.innerHTML =
+        `<div style="width:100%;margin-bottom:4px;"><span style="color:#0b2545;font-weight:600;">ARP 邻居表 (ip neigh)：</span> ${arpHtml}</div>` +
+        `<div style="width:100%;"><span style="color:#1f6feb;font-weight:600;">策略路由规则链 (ip rule)：</span> ${ruleHtml}</div>`;
+    } catch (_) {}
+  }
+
+  document.getElementById("advScopeSel").addEventListener("change", () => {
+    syncIpAdvSelects();
+    loadIpAdvTables();
+  });
+  document.getElementById("refreshAdvBtn").addEventListener("click", loadIpAdvTables);
+
+  document.getElementById("advLinkKindSel").addEventListener("change", e => {
+    const k = e.target.value;
+    document.getElementById("advBoxVxlan").style.display = k === "vxlan" ? "inline-flex" : "none";
+    document.getElementById("advBoxVrf").style.display = k === "vrf" ? "inline-flex" : "none";
+    document.getElementById("advBoxDummy").style.display = k === "dummy" ? "inline-flex" : "none";
+    document.getElementById("advBoxMtu").style.display = k === "mtu_mac" ? "inline-flex" : "none";
+  });
+
+  document.getElementById("enableL3FwdBtn").addEventListener("click", async () => {
+    const scope = document.getElementById("advScopeSel").value;
+    try {
+      const res = await postJson("/api/topo/sysctl", { scope, ip_forward: true, ecmp_l4_hash: true });
+      showCmdEcho(`${scope} 已开启三层路由转发与 ECMP 四层哈希`, res.cmds);
+      await loadIpAdvTables();
+    } catch (e) { alert(e.message); }
+  });
+
+  document.getElementById("disableL3FwdBtn").addEventListener("click", async () => {
+    const scope = document.getElementById("advScopeSel").value;
+    try {
+      const res = await postJson("/api/topo/sysctl", { scope, ip_forward: false, ecmp_l4_hash: false });
+      showCmdEcho(`${scope} 已关闭三层路由转发`, res.cmds);
+      await loadIpAdvTables();
+    } catch (e) { alert(e.message); }
+  });
+
+  document.getElementById("arpBindBtn").addEventListener("click", async () => {
+    const scope = document.getElementById("advScopeSel").value;
+    try {
+      const res = await postJson("/api/topo/neigh", {
+        scope,
+        action: "replace",
+        dev: document.getElementById("arpDevSel").value,
+        ip: document.getElementById("arpIpInput").value.trim(),
+        mac: document.getElementById("arpMacInput").value.trim()
+      });
+      showCmdEcho("已绑定静态 ARP", res.cmds);
+      await loadIpAdvTables();
+    } catch (e) { alert(e.message); }
+  });
+
+  document.getElementById("arpFlushBtn").addEventListener("click", async () => {
+    const scope = document.getElementById("advScopeSel").value;
+    try {
+      const res = await postJson("/api/topo/neigh", { scope, action: "flush" });
+      showCmdEcho(`已清空 ${scope} ARP 表`, res.cmds);
+      await loadIpAdvTables();
+    } catch (e) { alert(e.message); }
+  });
+
+  window.__delNeigh = async (scope, ip, dev) => {
+    try {
+      const res = await postJson("/api/topo/neigh", { scope, action: "del", ip, dev });
+      showCmdEcho("已删除 ARP 条目", res.cmds);
+      await loadIpAdvTables();
+    } catch (e) { alert(e.message); }
+  };
+
+  document.getElementById("applyAdvLinkBtn").addEventListener("click", async () => {
+    const scope = document.getElementById("advScopeSel").value;
+    const kind = document.getElementById("advLinkKindSel").value;
+    let payload = { scope, kind };
+    if (kind === "vxlan") {
+      payload = {
+        ...payload,
+        ifname: document.getElementById("vxName").value.trim(),
+        vni: parseInt(document.getElementById("vxVni").value || "10", 10),
+        local_ip: document.getElementById("vxLocal").value.trim(),
+        remote_ip: document.getElementById("vxRemote").value.trim(),
+        bridge: document.getElementById("vxBridge").value.trim()
+      };
+    } else if (kind === "vrf") {
+      payload = {
+        ...payload,
+        ifname: document.getElementById("vrfName").value.trim(),
+        table_id: parseInt(document.getElementById("vrfTable").value || "100", 10),
+        bind_if: document.getElementById("vrfBindIfSel").value
+      };
+    } else if (kind === "dummy") {
+      payload = {
+        ...payload,
+        ifname: document.getElementById("dmName").value.trim(),
+        cidr: document.getElementById("dmCidr").value.trim()
+      };
+    } else if (kind === "mtu_mac") {
+      payload = {
+        ...payload,
+        ifname: document.getElementById("mtuIfSel").value,
+        mtu: parseInt(document.getElementById("mtuVal").value || "1500", 10),
+        mac: document.getElementById("macVal").value.trim()
+      };
+    }
+    try {
+      const res = await postJson("/api/topo/adv-link", payload);
+      await afterTopoChange(`已执行高阶链路配置 (${kind})`, res);
+    } catch (e) { alert(e.message); }
+  });
+
+  document.getElementById("addRuleBtn").addEventListener("click", async () => {
+    const scope = document.getElementById("advScopeSel").value;
+    try {
+      const res = await postJson("/api/topo/rule", {
+        scope,
+        action: "add",
+        src: document.getElementById("ruleSrcInput").value.trim(),
+        dst: document.getElementById("ruleDstInput").value.trim(),
+        iif: document.getElementById("ruleIifInput").value.trim(),
+        table: document.getElementById("ruleTableInput").value.trim() || "100",
+        priority: parseInt(document.getElementById("rulePrioInput").value || "1000", 10)
+      });
+      showCmdEcho(`已添加策略路由规则 (${scope})`, res.cmds);
+      await loadIpAdvTables();
+    } catch (e) { alert(e.message); }
+  });
+
+  window.__delRule = async (scope, priority) => {
+    try {
+      const res = await postJson("/api/topo/rule", { scope, action: "del", priority });
+      showCmdEcho("已删除策略路由规则", res.cmds);
+      await loadIpAdvTables();
+    } catch (e) { alert(e.message); }
+  };
+
   // 启动加载
   syncUndoStorageAndBtn();
   loadMonitored();
@@ -2487,6 +3005,11 @@ INDEX_HTML = r"""<!DOCTYPE html>
   setInterval(() => { if (liveOn) fetchCounters(); }, 1000);
   setInterval(() => { if (liveOn) fetchTopology(); }, 2000);
   setInterval(() => { if (liveOn) fetchLogs(false); }, 1500);
+  setInterval(() => {
+    if (!liveOn) return;
+    const routingPane = document.getElementById("btab-routing");
+    if (routingPane && routingPane.classList.contains("active")) loadFrrStatus();
+  }, 3000);
 </script>
 </body>
 </html>
@@ -2534,6 +3057,12 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         elif parsed.path == "/api/topo/l2":
             sc = params.get("scope", ["host"])[0]
             self._send_json(topo_builder.query_l2_tables(sc))
+        elif parsed.path == "/api/topo/ip-adv":
+            sc = params.get("scope", ["host"])[0]
+            self._send_json(topo_builder.query_ip_adv(sc))
+        elif parsed.path == "/api/topo/frr":
+            sc = params.get("scope", [""])[0]
+            self._send_json(topo_builder.query_frr_status(sc))
         elif parsed.path == "/api/topo/export":
             script_body = topo_builder.export_topology_script().encode("utf-8")
             self.send_response(HTTPStatus.OK)
@@ -2593,6 +3122,8 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     str(body.get("dst", "")),
                     str(body.get("via", "")),
                     str(body.get("dev", "")),
+                    table=str(body.get("table", "")),
+                    nexthops=body.get("nexthops"),
                 ))
             elif parsed.path == "/api/topo/lag":
                 self._send_json(topo_builder.create_lag_bond(
@@ -2632,6 +3163,67 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     str(body.get("target_ip", "")),
                     int(body.get("count", 3)),
                     str(body.get("src_ip", "")),
+                ))
+            elif parsed.path == "/api/topo/sysctl":
+                self._send_json(topo_builder.config_sysctl_router(
+                    str(body.get("scope", "")),
+                    bool(body.get("ip_forward", True)),
+                    bool(body.get("ecmp_l4_hash", True)),
+                ))
+            elif parsed.path == "/api/topo/neigh":
+                self._send_json(topo_builder.config_neigh(
+                    str(body.get("scope", "")),
+                    str(body.get("action", "replace")),
+                    str(body.get("ip", "")),
+                    str(body.get("mac", "")),
+                    str(body.get("dev", "")),
+                ))
+            elif parsed.path == "/api/topo/adv-link":
+                self._send_json(topo_builder.create_adv_link(
+                    str(body.get("scope", "")),
+                    str(body.get("kind", "")),
+                    body,
+                ))
+            elif parsed.path == "/api/topo/rule":
+                self._send_json(topo_builder.config_ip_rule(
+                    str(body.get("scope", "")),
+                    str(body.get("action", "add")),
+                    str(body.get("src", "")),
+                    str(body.get("dst", "")),
+                    str(body.get("iif", "")),
+                    str(body.get("table", "100")),
+                    int(body.get("priority", 0)),
+                ))
+            elif parsed.path == "/api/topo/frr/ctrl":
+                sc = str(body.get("scope", ""))
+                act = str(body.get("action", "start"))
+                self._send_json(topo_builder.ensure_frr_running(sc) if act == "start" else topo_builder.stop_frr(sc))
+            elif parsed.path == "/api/topo/frr/ospf":
+                self._send_json(topo_builder.config_frr_ospf(
+                    str(body.get("scope", "")),
+                    str(body.get("action", "add")),
+                    str(body.get("router_id", "")),
+                    str(body.get("network_cidr", "")),
+                    str(body.get("area", "0")),
+                    str(body.get("p2p_if", "")),
+                ))
+            elif parsed.path == "/api/topo/frr/bgp":
+                self._send_json(topo_builder.config_frr_bgp(
+                    str(body.get("scope", "")),
+                    str(body.get("action", "add")),
+                    int(body.get("asn", 65101)),
+                    str(body.get("router_id", "")),
+                    str(body.get("neighbor_ip", "")),
+                    int(body.get("remote_as", 65000)),
+                    str(body.get("network_cidr", "")),
+                    str(body.get("update_source", "")),
+                    bool(body.get("ecmp_relax", True)),
+                    bool(body.get("redistribute_connected", False)),
+                ))
+            elif parsed.path == "/api/topo/frr/vtysh":
+                self._send_json(topo_builder.run_frr_vtysh(
+                    str(body.get("scope", "")),
+                    str(body.get("cli", "")),
                 ))
             else:
                 self._send_json({"ok": False, "error": "未知接口"}, HTTPStatus.NOT_FOUND)
