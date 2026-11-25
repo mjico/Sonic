@@ -1,0 +1,417 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>src 代码结构和功能</title>
+  <style>
+    body {
+      margin: 0;
+      background: #f4f7fb;
+      color: #1c2834;
+      font-family: "Microsoft YaHei", "Segoe UI", sans-serif;
+      line-height: 1.55;
+    }
+    main {
+      max-width: 1100px;
+      margin: 0 auto;
+      padding: 28px 20px 64px;
+    }
+    .fig {
+      margin: 16px 0 8px;
+      overflow-x: auto;
+      background: #f8fafc;
+      border: 1px solid #e4e9f0;
+      border-radius: 10px;
+      padding: 12px 8px;
+    }
+    .fig svg { display: block; margin: 0 auto; max-width: 100%; height: auto; }
+    figcaption {
+      display: block;
+      font-size: 13px;
+      color: #5c6b7a;
+      margin: 4px 0 18px;
+      text-align: center;
+    }
+    h3 { font-size: 16px; color: #0e7c66; margin: 18px 0 8px; }
+    header {
+      background: #0b2545;
+      color: #fff;
+      padding: 28px 32px;
+      border-radius: 12px;
+    }
+    header h1 { margin: 0 0 10px; font-size: 26px; }
+    header p { margin: 0; color: #d6e2f0; }
+    section {
+      background: #fff;
+      margin: 16px 0;
+      padding: 18px 22px 22px;
+      border-radius: 10px;
+      box-shadow: 0 1px 2px rgba(11, 37, 69, 0.06);
+    }
+    h2 { margin: 0 0 12px; font-size: 20px; color: #0b2545; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 14px;
+    }
+    th, td {
+      text-align: left;
+      vertical-align: top;
+      padding: 8px 10px;
+      border-bottom: 1px solid #e4e9f0;
+    }
+    th { color: #5c6b7a; font-weight: 600; }
+    code, pre {
+      font-family: Consolas, "Courier New", monospace;
+    }
+    code { color: #1f6feb; font-size: 13px; }
+    pre {
+      background: #0b2545;
+      color: #e8f1fe;
+      padding: 14px 16px;
+      border-radius: 8px;
+      overflow-x: auto;
+      font-size: 13px;
+    }
+    .note {
+      background: #e8f1fe;
+      color: #1f6feb;
+      padding: 10px 12px;
+      border-radius: 8px;
+    }
+    .win { color: #1f6feb; }
+    .wsl { color: #0e7c66; }
+    ol { padding-left: 22px; }
+    a { color: #1f6feb; }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>src 代码结构和功能</h1>
+    <p><code class="win" style="color:#7ee0c6">D:\AI_Proj\Sonic\src</code> 里是 5 份彼此独立的仓库，对应 LAG/LACP 从 CLI 到芯片的不同层。不是一套能一起编译的工程。</p>
+  </header>
+
+  <section>
+    <p>Cursor 打开用 Windows 路径。WSL 里同一份是 <code class="wsl">/mnt/d/AI_Proj/Sonic/src/...</code>。编译 teamd 用 WSL 的 <code class="wsl">/root/src/libteam</code>。</p>
+    <p class="note">需求与进展：<a href="project-status.html">project-status.html</a>　实验手册：<a href="lag-lab.md">lag-lab.md</a>　<a href="lag-lab.xml">lag-lab.xml</a>　SWSS 详解：<a href="swss.html">swss.html</a>　teamd 容器：<a href="teamd.html">teamd.html</a></p>
+  </section>
+
+  <section>
+    <h2>总览</h2>
+<pre>sonic-utilities          yang
+   CLI 写配置              表结构
+        \                /
+         CONFIG_DB
+              |
+         sonic-swss
+         teammgrd ──启动──► libteam/teamd  ←→ 对端 LACPDU
+              |                    │
+         teamsyncd ◄── netlink ───┘
+              |
+         orchagent (PortsOrch)
+              |
+         sonic-sairedis
+         ASIC_DB / syncd / 软件 SAI</pre>
+    <table>
+      <tr><th>目录</th><th>是什么</th><th>在 LAG 链路上干什么</th></tr>
+      <tr><td><code>yang/</code></td><td>从 sonic-buildimage 抽出的一份 YANG</td><td>CONFIG_DB 里 PortChannel 有哪些字段</td></tr>
+      <tr><td><code>sonic-utilities/</code></td><td>SONiC 命令行（Python）</td><td><code>config portchannel</code>、<code>show interfaces portchannel</code></td></tr>
+      <tr><td><code>sonic-swss/</code></td><td>交换机状态服务（C++ 守护进程集合，不是库）。<a href="swss.html">详解</a></td><td>teammgrd、teamsyncd、orchagent</td></tr>
+      <tr><td><code>libteam/</code></td><td>上游 Linux 聚合库，不是 SONiC 仓库</td><td>teamd、teamdctl、LACP 状态机</td></tr>
+      <tr><td><code>sonic-sairedis/</code></td><td>SAI ↔ Redis</td><td>orchagent 的 <code>create_lag</code> 写进 ASIC_DB，VS 用软件 SAI 落地</td></tr>
+    </table>
+    <p>每个仓库里还有大量和 LAG 无关的目录（BGP、VLAN、风扇、安装器等）。下面只讲这条链路上要看的。</p>
+  </section>
+
+  <section>
+    <h2>这些进程在 SONiC 里怎么交互</h2>
+    <p>真实设备上 teammgrd、teamd、teamsyncd、tlm_teamd 同在 teamd 容器，orchagent 在 swss 容器，<strong>syncd 单独在 syncd 容器</strong>。docker-sonic-vs 里这些进程在同一个 vs 容器里。</p>
+    <p class="note">orchagent 不直接碰交换机。它只调 SAI API，对象写进 ASIC_DB。<strong>syncd</strong> 读 ASIC_DB，再调厂商 SAI（真实芯片）或 saivs（实验 B 的软件交换机），这才是通知 switch 的进程。</p>
+
+    <h3>1. 谁连谁</h3>
+    <div class="fig">
+      <svg viewBox="0 0 1040 640" xmlns="http://www.w3.org/2000/svg" aria-label="SONiC LAG 进程关系">
+        <defs>
+          <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto">
+            <path d="M 0 0 L 10 5 L 0 10 z" fill="#1f6feb"/>
+          </marker>
+          <marker id="arrt" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto">
+            <path d="M 0 0 L 10 5 L 0 10 z" fill="#0e7c66"/>
+          </marker>
+          <marker id="arra" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto">
+            <path d="M 0 0 L 10 5 L 0 10 z" fill="#a15c07"/>
+          </marker>
+        </defs>
+        <text x="20" y="28" fill="#1f6feb" font-size="14" font-weight="700" font-family="Microsoft YaHei, sans-serif">配置往下走</text>
+        <rect x="20" y="48" width="140" height="70" rx="10" fill="#e8f1fe" stroke="#1f6feb"/>
+        <text x="90" y="78" text-anchor="middle" font-size="15" font-weight="700" fill="#0b2545" font-family="Microsoft YaHei, sans-serif">CLI</text>
+        <text x="90" y="98" text-anchor="middle" font-size="11" fill="#5c6b7a" font-family="Microsoft YaHei, sans-serif">sonic-utilities</text>
+        <line x1="160" y1="83" x2="198" y2="83" stroke="#1f6feb" stroke-width="2" marker-end="url(#arr)"/>
+        <text x="179" y="74" text-anchor="middle" font-size="10" fill="#1f6feb" font-family="Microsoft YaHei, sans-serif">SET</text>
+
+        <rect x="200" y="48" width="150" height="70" rx="10" fill="#e8f1fe" stroke="#1f6feb"/>
+        <text x="275" y="78" text-anchor="middle" font-size="15" font-weight="700" fill="#0b2545" font-family="Microsoft YaHei, sans-serif">CONFIG_DB</text>
+        <text x="275" y="98" text-anchor="middle" font-size="11" fill="#5c6b7a" font-family="Microsoft YaHei, sans-serif">库 4  竖线分隔</text>
+        <line x1="350" y1="83" x2="388" y2="83" stroke="#1f6feb" stroke-width="2" marker-end="url(#arr)"/>
+        <text x="369" y="74" text-anchor="middle" font-size="10" fill="#1f6feb" font-family="Microsoft YaHei, sans-serif">订阅</text>
+
+        <rect x="390" y="48" width="150" height="70" rx="10" fill="#e8f1fe" stroke="#1f6feb"/>
+        <text x="465" y="78" text-anchor="middle" font-size="15" font-weight="700" fill="#0b2545" font-family="Microsoft YaHei, sans-serif">teammgrd</text>
+        <text x="465" y="98" text-anchor="middle" font-size="11" fill="#5c6b7a" font-family="Microsoft YaHei, sans-serif">cfgmgr/teammgr.cpp</text>
+        <line x1="540" y1="83" x2="578" y2="83" stroke="#1f6feb" stroke-width="2" marker-end="url(#arr)"/>
+        <text x="559" y="68" text-anchor="middle" font-size="10" fill="#1f6feb" font-family="Microsoft YaHei, sans-serif">teamd -c</text>
+        <text x="559" y="104" text-anchor="middle" font-size="10" fill="#1f6feb" font-family="Microsoft YaHei, sans-serif">teamdctl</text>
+
+        <rect x="580" y="48" width="150" height="70" rx="10" fill="#e8f1fe" stroke="#1f6feb"/>
+        <text x="655" y="78" text-anchor="middle" font-size="15" font-weight="700" fill="#0b2545" font-family="Microsoft YaHei, sans-serif">teamd</text>
+        <text x="655" y="98" text-anchor="middle" font-size="11" fill="#5c6b7a" font-family="Microsoft YaHei, sans-serif">一个 LAG 一个进程</text>
+        <line x1="730" y1="83" x2="768" y2="83" stroke="#a15c07" stroke-width="2" marker-end="url(#arra)"/>
+        <text x="749" y="74" text-anchor="middle" font-size="10" fill="#a15c07" font-family="Microsoft YaHei, sans-serif">0x8809</text>
+
+        <rect x="770" y="48" width="150" height="70" rx="10" fill="#fff6e6" stroke="#a15c07"/>
+        <text x="845" y="78" text-anchor="middle" font-size="15" font-weight="700" fill="#0b2545" font-family="Microsoft YaHei, sans-serif">对端 teamd</text>
+        <text x="845" y="98" text-anchor="middle" font-size="11" fill="#5c6b7a" font-family="Microsoft YaHei, sans-serif">LACPDU</text>
+
+        <line x1="655" y1="118" x2="655" y2="168" stroke="#0e7c66" stroke-width="2" marker-end="url(#arrt)"/>
+        <text x="668" y="150" font-size="10" fill="#0e7c66" font-family="Microsoft YaHei, sans-serif">netlink 建 team / enslave</text>
+
+        <text x="20" y="198" fill="#0e7c66" font-size="14" font-weight="700" font-family="Microsoft YaHei, sans-serif">状态往上走</text>
+        <rect x="580" y="218" width="150" height="70" rx="10" fill="#e7f6f2" stroke="#0e7c66"/>
+        <text x="655" y="248" text-anchor="middle" font-size="15" font-weight="700" fill="#0b2545" font-family="Microsoft YaHei, sans-serif">内核 team</text>
+        <text x="655" y="268" text-anchor="middle" font-size="11" fill="#5c6b7a" font-family="Microsoft YaHei, sans-serif">loadbalance</text>
+
+        <line x1="580" y1="253" x2="542" y2="253" stroke="#0e7c66" stroke-width="2" marker-end="url(#arrt)"/>
+        <text x="561" y="244" text-anchor="middle" font-size="10" fill="#0e7c66" font-family="Microsoft YaHei, sans-serif">NEWLINK</text>
+
+        <rect x="390" y="218" width="150" height="70" rx="10" fill="#e7f6f2" stroke="#0e7c66"/>
+        <text x="465" y="248" text-anchor="middle" font-size="15" font-weight="700" fill="#0b2545" font-family="Microsoft YaHei, sans-serif">teamsyncd</text>
+        <text x="465" y="268" text-anchor="middle" font-size="11" fill="#5c6b7a" font-family="Microsoft YaHei, sans-serif">teamsync.cpp</text>
+
+        <line x1="465" y1="218" x2="655" y2="128" stroke="#0e7c66" stroke-width="1.5" stroke-dasharray="4 3"/>
+        <text x="500" y="178" font-size="10" fill="#0e7c66" font-family="Microsoft YaHei, sans-serif">teamdctl 探活</text>
+
+        <line x1="390" y1="253" x2="352" y2="253" stroke="#0e7c66" stroke-width="2" marker-end="url(#arrt)"/>
+        <text x="371" y="244" text-anchor="middle" font-size="10" fill="#0e7c66" font-family="Microsoft YaHei, sans-serif">LAG 表</text>
+
+        <rect x="200" y="218" width="150" height="70" rx="10" fill="#e7f6f2" stroke="#0e7c66"/>
+        <text x="275" y="242" text-anchor="middle" font-size="14" font-weight="700" fill="#0b2545" font-family="Microsoft YaHei, sans-serif">APPL / STATE</text>
+        <text x="275" y="262" text-anchor="middle" font-size="11" fill="#5c6b7a" font-family="Microsoft YaHei, sans-serif">库 0 冒号 / 库 6 竖线</text>
+
+        <line x1="200" y1="253" x2="162" y2="253" stroke="#0e7c66" stroke-width="2" marker-end="url(#arrt)"/>
+        <text x="181" y="244" text-anchor="middle" font-size="10" fill="#0e7c66" font-family="Microsoft YaHei, sans-serif">订阅</text>
+
+        <rect x="20" y="218" width="140" height="70" rx="10" fill="#e7f6f2" stroke="#0e7c66"/>
+        <text x="90" y="248" text-anchor="middle" font-size="15" font-weight="700" fill="#0b2545" font-family="Microsoft YaHei, sans-serif">PortsOrch</text>
+        <text x="90" y="268" text-anchor="middle" font-size="11" fill="#5c6b7a" font-family="Microsoft YaHei, sans-serif">portsorch.cpp</text>
+
+        <line x1="90" y1="288" x2="90" y2="328" stroke="#0e7c66" stroke-width="2" marker-end="url(#arrt)"/>
+        <text x="102" y="314" font-size="10" fill="#0e7c66" font-family="Microsoft YaHei, sans-serif">sai_lag_api</text>
+
+        <rect x="20" y="338" width="140" height="58" rx="10" fill="#e7f6f2" stroke="#0e7c66"/>
+        <text x="90" y="362" text-anchor="middle" font-size="14" font-weight="700" fill="#0b2545" font-family="Microsoft YaHei, sans-serif">SAI API</text>
+        <text x="90" y="380" text-anchor="middle" font-size="11" fill="#5c6b7a" font-family="Microsoft YaHei, sans-serif">libsairedis</text>
+
+        <line x1="160" y1="367" x2="198" y2="367" stroke="#0e7c66" stroke-width="2" marker-end="url(#arrt)"/>
+        <text x="179" y="358" text-anchor="middle" font-size="10" fill="#0e7c66" font-family="Microsoft YaHei, sans-serif">序列化</text>
+
+        <rect x="200" y="338" width="150" height="58" rx="10" fill="#e7f6f2" stroke="#0e7c66"/>
+        <text x="275" y="362" text-anchor="middle" font-size="14" font-weight="700" fill="#0b2545" font-family="Microsoft YaHei, sans-serif">ASIC_DB</text>
+        <text x="275" y="380" text-anchor="middle" font-size="11" fill="#5c6b7a" font-family="Microsoft YaHei, sans-serif">库 1  SAI_OBJECT_TYPE_LAG</text>
+
+        <line x1="350" y1="367" x2="388" y2="367" stroke="#0e7c66" stroke-width="2" marker-end="url(#arrt)"/>
+        <text x="369" y="358" text-anchor="middle" font-size="10" fill="#0e7c66" font-family="Microsoft YaHei, sans-serif">消费</text>
+
+        <rect x="390" y="338" width="150" height="58" rx="10" fill="#fff6e6" stroke="#a15c07"/>
+        <text x="465" y="362" text-anchor="middle" font-size="14" font-weight="700" fill="#0b2545" font-family="Microsoft YaHei, sans-serif">syncd</text>
+        <text x="465" y="380" text-anchor="middle" font-size="11" fill="#5c6b7a" font-family="Microsoft YaHei, sans-serif">通知交换机的进程</text>
+
+        <line x1="540" y1="367" x2="578" y2="367" stroke="#a15c07" stroke-width="2" marker-end="url(#arra)"/>
+        <text x="559" y="358" text-anchor="middle" font-size="10" fill="#a15c07" font-family="Microsoft YaHei, sans-serif">create_lag</text>
+
+        <rect x="580" y="338" width="340" height="58" rx="10" fill="#fff6e6" stroke="#a15c07"/>
+        <text x="750" y="362" text-anchor="middle" font-size="14" font-weight="700" fill="#0b2545" font-family="Microsoft YaHei, sans-serif">Switch：厂商 SAI 芯片  /  VS：saivs</text>
+        <text x="750" y="380" text-anchor="middle" font-size="11" fill="#5c6b7a" font-family="Microsoft YaHei, sans-serif">硬件转发哈希在这里；CPU 本机流量仍走内核 team</text>
+
+        <rect x="20" y="418" width="900" height="70" rx="10" fill="#f8fafc" stroke="#e4e9f0"/>
+        <text x="40" y="448" font-size="13" fill="#0b2545" font-family="Microsoft YaHei, sans-serif">teammgrd 还会 ip link set，并把 mtu / tpid / learn_mode / system_mac 写入 APPL_DB。成员 enabled / disabled 只由 teamsyncd 写。</text>
+        <text x="40" y="470" font-size="13" fill="#0b2545" font-family="Microsoft YaHei, sans-serif">PortsOrch 调 SAI 只是写入 ASIC_DB。真正给交换机下对象的是 syncd。实验 B 的 VS 里 syncd 调软件 SAI，ASIC_DB 里能看到 LAG。</text>
+      </svg>
+    </div>
+    <figcaption>上排：配置从 CLI 落到 teamd。中排：内核状态经 teamsyncd 回到 Redis。下排：PortsOrch 调 SAI，syncd 读 ASIC_DB 后通知交换机。</figcaption>
+
+    <h3>2. 一次建 PortChannel 时它们说什么</h3>
+    <div class="fig">
+      <svg viewBox="0 0 1080 720" xmlns="http://www.w3.org/2000/svg" aria-label="SONiC LAG 消息时序">
+        <defs>
+          <marker id="sarr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+            <path d="M 0 0 L 10 5 L 0 10 z" fill="#1f6feb"/>
+          </marker>
+        </defs>
+        <!-- actor headers -->
+        <g font-family="Microsoft YaHei, sans-serif" font-size="12" font-weight="700" fill="#0b2545" text-anchor="middle">
+          <rect x="20" y="12" width="110" height="44" rx="8" fill="#e8f1fe" stroke="#1f6feb"/>
+          <text x="75" y="39">CLI</text>
+          <rect x="155" y="12" width="110" height="44" rx="8" fill="#e8f1fe" stroke="#1f6feb"/>
+          <text x="210" y="39">CONFIG_DB</text>
+          <rect x="290" y="12" width="110" height="44" rx="8" fill="#e8f1fe" stroke="#1f6feb"/>
+          <text x="345" y="39">teammgrd</text>
+          <rect x="425" y="12" width="110" height="44" rx="8" fill="#e8f1fe" stroke="#1f6feb"/>
+          <text x="480" y="39">teamd</text>
+          <rect x="560" y="12" width="110" height="44" rx="8" fill="#fff6e6" stroke="#a15c07"/>
+          <text x="615" y="39">对端</text>
+          <rect x="695" y="12" width="110" height="44" rx="8" fill="#e7f6f2" stroke="#0e7c66"/>
+          <text x="750" y="39">内核 team</text>
+          <rect x="830" y="12" width="110" height="44" rx="8" fill="#e7f6f2" stroke="#0e7c66"/>
+          <text x="885" y="39">teamsyncd</text>
+          <rect x="965" y="12" width="100" height="44" rx="8" fill="#e7f6f2" stroke="#0e7c66"/>
+          <text x="1015" y="39">PortsOrch</text>
+        </g>
+        <g stroke="#d5dde6" stroke-width="1">
+          <line x1="75" y1="56" x2="75" y2="570"/>
+          <line x1="210" y1="56" x2="210" y2="570"/>
+          <line x1="345" y1="56" x2="345" y2="570"/>
+          <line x1="480" y1="56" x2="480" y2="570"/>
+          <line x1="615" y1="56" x2="615" y2="570"/>
+          <line x1="750" y1="56" x2="750" y2="570"/>
+          <line x1="885" y1="56" x2="885" y2="570"/>
+          <line x1="1015" y1="56" x2="1015" y2="570"/>
+        </g>
+        <g font-family="Microsoft YaHei, sans-serif" font-size="11" fill="#1c2834">
+          <!-- 1 -->
+          <line x1="75" y1="80" x2="210" y2="80" stroke="#1f6feb" stroke-width="1.6" marker-end="url(#sarr)"/>
+          <text x="142" y="74">1 SET PORTCHANNEL|名字</text>
+          <!-- 2 -->
+          <line x1="210" y1="112" x2="345" y2="112" stroke="#1f6feb" stroke-width="1.6" marker-end="url(#sarr)"/>
+          <text x="278" y="106">2 表更新通知</text>
+          <!-- 3 -->
+          <line x1="345" y1="144" x2="480" y2="144" stroke="#1f6feb" stroke-width="1.6" marker-end="url(#sarr)"/>
+          <text x="412" y="138">3 teamd -d -t 名字 -c JSON</text>
+          <!-- 4 -->
+          <line x1="345" y1="176" x2="750" y2="176" stroke="#1f6feb" stroke-width="1.6" marker-end="url(#sarr)"/>
+          <text x="500" y="170">4 ip link set 成员 down；聚合口 admin / mtu</text>
+          <!-- 5 -->
+          <line x1="345" y1="208" x2="480" y2="208" stroke="#1f6feb" stroke-width="1.6" marker-end="url(#sarr)"/>
+          <text x="412" y="202">5 teamdctl port config + port add</text>
+          <!-- 6 -->
+          <line x1="480" y1="240" x2="750" y2="240" stroke="#1f6feb" stroke-width="1.6" marker-end="url(#sarr)"/>
+          <text x="580" y="234">6 创建 team，enslave，loadbalance</text>
+          <!-- 7 -->
+          <line x1="480" y1="272" x2="615" y2="272" stroke="#a15c07" stroke-width="1.6" marker-end="url(#sarr)"/>
+          <line x1="615" y1="292" x2="480" y2="292" stroke="#a15c07" stroke-width="1.6" marker-end="url(#sarr)"/>
+          <text x="548" y="266">7 LACPDU ether 0x8809</text>
+          <!-- 8 -->
+          <line x1="750" y1="324" x2="885" y2="324" stroke="#0e7c66" stroke-width="1.6" marker-end="url(#sarr)"/>
+          <text x="818" y="318">8 RTM_NEWLINK 类型 team</text>
+          <!-- 9 -->
+          <line x1="885" y1="356" x2="480" y2="356" stroke="#0e7c66" stroke-width="1.6" marker-end="url(#sarr)"/>
+          <text x="682" y="350">9 teamdctl usock 探活 + libteam 事件</text>
+          <!-- 10 -->
+          <line x1="885" y1="400" x2="210" y2="400" stroke="#0e7c66" stroke-width="1.6" marker-end="url(#sarr)"/>
+          <text x="520" y="394">10 APPL_DB LAG_TABLE:名字  admin/oper/mtu/state=ok</text>
+          <!-- 11 -->
+          <line x1="885" y1="440" x2="210" y2="440" stroke="#0e7c66" stroke-width="1.6" marker-end="url(#sarr)"/>
+          <text x="520" y="434">11 APPL_DB LAG_MEMBER_TABLE:名字:成员  enabled|disabled</text>
+          <!-- 12 -->
+          <line x1="885" y1="480" x2="210" y2="480" stroke="#0e7c66" stroke-width="1.6" marker-end="url(#sarr)"/>
+          <text x="520" y="474">12 STATE_DB LAG_TABLE|名字（竖线）</text>
+          <!-- 13 -->
+          <line x1="210" y1="520" x2="1015" y2="520" stroke="#0e7c66" stroke-width="1.6" marker-end="url(#sarr)"/>
+          <text x="560" y="514">13 PortsOrch 订阅 APPL_DB</text>
+          <!-- 14 SAI -->
+          <line x1="1015" y1="556" x2="75" y2="556" stroke="#0e7c66" stroke-width="1.6" marker-end="url(#sarr)"/>
+          <text x="520" y="550">14 sai_lag_api→create_lag / create_lag_member（libsairedis 写入 ASIC_DB 库 1）</text>
+        </g>
+        <rect x="20" y="580" width="1040" height="78" rx="10" fill="#fff6e6" stroke="#a15c07"/>
+        <text x="40" y="604" font-size="13" font-weight="700" fill="#a15c07" font-family="Microsoft YaHei, sans-serif">谁通知交换机：syncd</text>
+        <text x="40" y="626" font-size="12" fill="#1c2834" font-family="Microsoft YaHei, sans-serif">15  syncd 消费 ASIC_DB 里的 SAI_OBJECT_TYPE_LAG / LAG_MEMBER</text>
+        <text x="40" y="646" font-size="12" fill="#1c2834" font-family="Microsoft YaHei, sans-serif">16  真实设备：syncd 调厂商 SAI 下芯片。实验 B：syncd 调 saivs 软件交换机。orchagent 到这里为止，不再碰 switch。</text>
+        <text x="20" y="680" font-size="12" fill="#5c6b7a" font-family="Microsoft YaHei, sans-serif">CONFIG_DB / STATE_DB 键用竖线 | ，APPL_DB 用冒号 : 。成员 enabled 来自 team_get_port_enabled。</text>
+        <text x="20" y="700" font-size="12" fill="#5c6b7a" font-family="Microsoft YaHei, sans-serif">实验 A 只有 teamd ↔ 对端 ↔ 内核。实验 B 才有 CLI、Redis、teammgrd、teamsyncd、PortsOrch、SAI、syncd。</text>
+      </svg>
+    </div>
+    <figcaption>从 config portchannel add 到 syncd 通知交换机。蓝色是配置，橙色是 LACPDU，绿色是状态同步，底部橙色框是 SAI → ASIC_DB → syncd → switch。</figcaption>
+  </section>
+
+  <section>
+    <h2>yang/ — 配置长什么样</h2>
+    <p>只有一个文件：<code>src/yang/sonic-portchannel.yang</code>。</p>
+    <p>它规定 CONFIG_DB 的 <code>PORTCHANNEL</code> / <code>PORTCHANNEL_MEMBER</code>：名字必须是 <code>PortChannel</code> + 1～4 位数字，以及 <code>admin_status</code>、<code>mtu</code>、<code>min_links</code>、<code>lacp_key</code>、<code>fast_rate</code>、<code>fallback</code>、<code>system_mac</code>。CLI 写入的字段以这份为准。</p>
+    <p>Windows：<code class="win">D:\AI_Proj\Sonic\src\yang\sonic-portchannel.yang</code><br>
+       WSL：<code class="wsl">/mnt/d/AI_Proj/Sonic/src/yang/sonic-portchannel.yang</code></p>
+  </section>
+
+  <section>
+    <h2>sonic-utilities/ — 人敲的命令</h2>
+    <p>Python 包，按子命令拆目录。</p>
+    <table>
+      <tr><th>目录 / 文件</th><th>功能</th></tr>
+      <tr><td><code>config/main.py</code></td><td><code>add_portchannel()</code>、<code>add_portchannel_member()</code>，往 CONFIG_DB 写表</td></tr>
+      <tr><td><code>show/interfaces/portchannel.py</code></td><td><code>show interfaces portchannel</code>（S selected、D deselected）</td></tr>
+      <tr><td><code>utilities_common/lacp.py</code></td><td>解析 LACPDU 的辅助代码（含 SONiC retry-count TLV），不是协议状态机</td></tr>
+      <tr><td><code>dump/</code></td><td>从各 DB 抠 PortChannel 相关键</td></tr>
+      <tr><td><code>tests/portchannel_test.py</code></td><td>CLI 单测</td></tr>
+    </table>
+    <p>其余 <code>acl_loader</code>、<code>sfputil</code>、<code>sonic_installer</code> 等和 LAG 无关。</p>
+  </section>
+
+  <section>
+    <h2>sonic-swss/ — 控制面真正干活的进程</h2>
+    <p>不是完整库。容器清单、进程表、orchagent 内部 Orch 见 <a href="swss.html">SWSS 详解</a>。</p>
+    <table>
+      <tr><th>目录</th><th>进程</th><th>作用</th></tr>
+      <tr><td><code>cfgmgr/</code></td><td>teammgrd</td><td>读 CONFIG_DB。<code>teammgr.cpp</code>：<code>addLag()</code> 拉起一个 teamd；<code>addLagMember()</code> 先 down 成员再 <code>teamdctl port add</code>；<code>generateLacpKey()</code> 算 lacp_key</td></tr>
+      <tr><td><code>teamsyncd/</code></td><td>teamsyncd</td><td>看内核 team 设备的 netlink。<code>teamsync.cpp</code> 写 APPL_DB <code>LAG_TABLE</code> / <code>LAG_MEMBER_TABLE</code>（enabled/disabled）和 STATE_DB</td></tr>
+      <tr><td><code>orchagent/</code></td><td>orchagent</td><td>没有单独的 lagorch。<code>portsorch.cpp</code> 的 <code>addLag()</code> / <code>addLagMember()</code> 调 SAI <code>create_lag</code></td></tr>
+      <tr><td><code>tlm_teamd/</code></td><td>teamd 遥测</td><td>用 teamdctl 把 LACP 统计再灌进 STATE_DB，方便 show</td></tr>
+      <tr><td><code>tests/</code></td><td></td><td><code>test_portchannel.py</code> 是整条链的集成测试</td></tr>
+    </table>
+    <p>同仓库里还有 <code>fpmsyncd</code>（路由）、<code>neighsyncd</code>（邻居）、<code>fdbsyncd</code>（FDB）、<code>mclagsyncd</code>（跨机箱 MCLAG）。MCLAG 是另一条路。</p>
+    <p>关键文件：<code>cfgmgr/teammgrd.cpp</code>、<code>cfgmgr/teammgr.cpp</code>、<code>teamsyncd/teamsync.cpp</code>、<code>orchagent/portsorch.cpp</code>、<code>orchagent/saihelper.cpp</code>。</p>
+  </section>
+
+  <section>
+    <h2>libteam/ — LACP 协议本身</h2>
+    <p>上游 jpirko/libteam。SONiC 不实现 LACP，只是启动这个进程。</p>
+    <table>
+      <tr><th>目录</th><th>产物</th><th>作用</th></tr>
+      <tr><td><code>teamd/</code></td><td>可执行文件 teamd</td><td>一个 PortChannel 一个进程。<code>teamd_runner_lacp.c</code> 是状态机和 <code>lacpdu_send()</code></td></tr>
+      <tr><td><code>utils/</code></td><td>teamdctl、teamnl</td><td>teammgrd 加成员、实验里 <code>state view</code></td></tr>
+      <tr><td><code>libteam/</code></td><td><code>libteam.so</code></td><td>用户态控制内核 team 设备（netlink）</td></tr>
+      <tr><td><code>libteamdctl/</code></td><td><code>libteamdctl.so</code></td><td>连 teamd 的 Unix 套接字</td></tr>
+      <tr><td><code>include/</code></td><td><code>team.h</code>、<code>teamdctl.h</code></td><td>teamsyncd 也 include 这些头</td></tr>
+      <tr><td><code>examples/</code></td><td><code>team_monitor.c</code></td><td>写自己小程序的模板</td></tr>
+      <tr><td><code>teamd/example_configs/</code></td><td>JSON 样例</td><td>含 <code>lacp_1.conf</code></td></tr>
+    </table>
+    <p>内核 team 设备（loadbalance）不在这个仓库。改版本、编译用 WSL：<code class="wsl">/root/src/libteam</code>。步骤见实验手册第 8 节。</p>
+  </section>
+
+  <section>
+    <h2>sonic-sairedis/ — 转发对象落到哪里</h2>
+    <table>
+      <tr><th>目录</th><th>作用</th></tr>
+      <tr><td><code>lib/</code></td><td>SAI Redis 客户端（libsairedis）。orchagent 链接它，<code>sai_lag_api-&gt;create_lag</code> 被序列化进 ASIC_DB。orchagent 到此为止，不碰交换机。</td></tr>
+      <tr><td><code>syncd/</code></td><td><strong>通知交换机的进程</strong>。读 ASIC_DB，再调厂商 SAI 把 LAG 下到芯片。VS 里同一进程调 saivs。</td></tr>
+      <tr><td><code>vslib/</code></td><td>软件 SAI（saivs）。<code>docker-sonic-vs</code> 走这里，没有芯片也能在 ASIC_DB 看到 LAG</td></tr>
+      <tr><td><code>vslib/vpp/</code></td><td>另一条 VS 实现，把 LAG 建成 VPP bond。当前镜像主要是 saivs，不必先看 VPP</td></tr>
+      <tr><td><code>SAI/</code></td><td>SAI 头文件子模块，这份浅克隆里多半是空的</td></tr>
+    </table>
+  </section>
+
+  <section>
+    <h2>建议阅读顺序</h2>
+    <ol>
+      <li><code>yang/sonic-portchannel.yang</code> — 表里有什么字段</li>
+      <li><code>sonic-utilities/config/main.py</code> — CLI 怎么写入</li>
+      <li><code>sonic-swss/cfgmgr/teammgr.cpp</code> — 怎么变成一条 teamd 命令</li>
+      <li><code>libteam/teamd/teamd_runner_lacp.c</code> — LACPDU 怎么发、selected 怎么判</li>
+      <li><code>sonic-swss/teamsyncd/teamsync.cpp</code> — 内核状态怎么写回 Redis</li>
+      <li><code>sonic-swss/orchagent/portsorch.cpp</code> 里 <code>addLag</code> — 怎么变成 SAI <code>create_lag</code></li>
+      <li><code>sonic-sairedis/lib</code> 写入 ASIC_DB，<code>sonic-sairedis/syncd</code> 读出来通知交换机</li>
+    </ol>
+    <p>实验 A 只覆盖第 4 步。实验 B 才能把 2、3、5、6、7 跑起来。</p>
+  </section>
+</main>
+</body>
+</html>

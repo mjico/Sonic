@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>teamd 放在容器里 vs 当成普通 App 跑：区别与外部交互</title>
+  <style>
+    body { margin: 0; background: #f4f7fb; color: #1c2834; font-family: "Microsoft YaHei", "Segoe UI", sans-serif; line-height: 1.6; }
+    main { max-width: 1100px; margin: 0 auto; padding: 28px 20px 64px; }
+    header { background: #0b2545; color: #fff; padding: 28px 32px; border-radius: 12px; }
+    header h1 { margin: 0 0 10px; font-size: 26px; }
+    header p { margin: 0; color: #d6e2f0; }
+    section { background: #fff; margin: 16px 0; padding: 18px 22px 22px; border-radius: 10px; box-shadow: 0 1px 2px rgba(11,37,69,.06); }
+    h2 { margin: 0 0 12px; font-size: 20px; color: #0b2545; }
+    h3 { font-size: 16px; color: #0e7c66; margin: 18px 0 8px; }
+    table { width: 100%; border-collapse: collapse; font-size: 14px; margin-top: 8px; }
+    th, td { text-align: left; vertical-align: top; padding: 10px 12px; border-bottom: 1px solid #e4e9f0; }
+    th { background: #f8fafc; color: #5c6b7a; font-weight: 600; width: 18%; }
+    td { width: 41%; }
+    .col4 th:nth-child(1), .col4 td:nth-child(1) { width: 16%; }
+    .col4 th:nth-child(2), .col4 td:nth-child(2) { width: 32%; }
+    .col4 th:nth-child(3), .col4 td:nth-child(3) { width: 52%; }
+    code, pre { font-family: Consolas, "Courier New", monospace; }
+    code { color: #1f6feb; font-size: 13px; background: #f0f5fc; padding: 1px 5px; border-radius: 4px; }
+    pre { background: #0b2545; color: #e8f1fe; padding: 14px 16px; border-radius: 8px; overflow-x: auto; font-size: 13px; margin: 8px 0 14px; }
+    pre code { color: inherit; background: none; padding: 0; }
+    .cmd-label { display: inline-block; font-size: 12px; font-weight: 700; color: #0e7c66; background: #e7f6f2; padding: 2px 8px; border-radius: 4px; margin-top: 8px; }
+    .note { background: #e8f1fe; color: #1f6feb; padding: 10px 14px; border-radius: 8px; }
+    .warn { background: #fff6e6; color: #a15c07; padding: 12px 14px; border-radius: 8px; }
+    .ok { background: #e7f6f2; color: #0e7c66; padding: 12px 14px; border-radius: 8px; }
+    .fig { margin: 16px 0 8px; overflow-x: auto; background: #f8fafc; border: 1px solid #e4e9f0; border-radius: 10px; padding: 12px 8px; }
+    .fig svg { display: block; margin: 0 auto; max-width: 100%; height: auto; }
+    figcaption { display: block; font-size: 13px; color: #5c6b7a; margin: 4px 0 8px; text-align: center; }
+    a { color: #1f6feb; }
+    ul { margin: 8px 0 0; padding-left: 22px; }
+    li { margin: 4px 0; }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>teamd 放在容器里 vs 当成普通 App 跑</h1>
+    <p>程序本身完全一样（同一个 <code style="color:#7ee0c6;background:none">/usr/bin/teamd</code> 二进制），区别只在运行边界、谁拉起它，以及它能看见哪些外部通道。</p>
+  </header>
+
+  <section>
+    <p class="note">相关页面：<a href="teamd.html">teamd 容器详解</a>　<a href="swss.html">SWSS 详解</a>　<a href="src-overview.html">src 代码结构</a>　<a href="project-status.html">需求与进展</a></p>
+    <div class="warn">
+      <strong>先更正前面的错误：<code>teamsyncd</code> 运行在 <code>teamd</code> 容器里，不在 <code>swss</code> 容器里。</strong><br>
+      核对依据：<code>sonic-buildimage</code> 的 <code>dockers/docker-teamd/supervisord.conf.common.j2</code> 把 <code>teammgrd</code>、<code>teamsyncd</code>、<code>tlm_teamd</code> 都配在这个容器里由 supervisord 管理；而 <code>swss</code> 容器的模板里没有 <code>teamsyncd</code>。它们只是源码同在 <code>sonic-swss</code> 仓库，部署位置在 <code>teamd</code> 容器。原因见下文第 3 节的 <code>/var/run/teamd</code> 私有目录。
+    </div>
+  </section>
+
+  <section>
+    <h2>1. 核心对比：普通 App vs 容器</h2>
+    <p>LACP 状态机、收发 LACPDU、操作内核 team 设备的逻辑，两种跑法<strong>一模一样</strong>。差异全在外围隔离与运维方式：</p>
+    <table>
+      <tr>
+        <th>维度</th>
+        <th>当普通 App 跑（你的实验 A）</th>
+        <th>放在 <code>teamd</code> 容器里（SONiC 真机）</th>
+      </tr>
+      <tr>
+        <th>二进制程序</th>
+        <td>WSL 里编译的 <code>/opt/libteam-dev/bin/teamd</code></td>
+        <td>容器内的 <code>/usr/bin/teamd</code>（同一份 libteam 源码）</td>
+      </tr>
+      <tr>
+        <th>网络命名空间</th>
+        <td>直接用当前 Linux / netns 的网口</td>
+        <td><code>--net=host</code>，直接共享宿主机网络栈，看到的 Ethernet 口和宿主机完全一致</td>
+      </tr>
+      <tr>
+        <th>权限边界</th>
+        <td>你用 root 直接跑，拥有全部系统权限</td>
+        <td><strong>不是</strong> <code>--privileged</code>，只额外给了 <code>--cap-add=NET_ADMIN</code>（够建网口、改 link 状态即可）</td>
+      </tr>
+      <tr>
+        <th>文件系统</th>
+        <td>整台 WSL 机器的文件全都能看见</td>
+        <td>只能看见容器镜像自己的根文件系统 + <code>docker run -v</code> 明确挂进去的几个目录</td>
+      </tr>
+      <tr>
+        <th>谁来拉起与保活</th>
+        <td>你手工敲命令启动；挂了就没了</td>
+        <td>宿主机 <code>systemd</code> 管容器 → 容器里 <code>supervisord</code> 管 <code>teammgrd</code> → <code>teammgrd</code> 按 PortChannel 拉起每个 <code>teamd</code></td>
+      </tr>
+      <tr>
+        <th>配置从哪来</th>
+        <td>命令行直接传 <code>-c '&lt;json&gt;'</code> 或配置文件</td>
+        <td>CLI 写 Redis <code>CONFIG_DB</code> → <code>teammgrd</code> 订阅到后自动拼 JSON 并执行 <code>teamd</code></td>
+      </tr>
+      <tr>
+        <th>日志去哪</th>
+        <td>前台 <code>-g</code> 直接打在当前终端，或写本机 syslog</td>
+        <td>打给容器内 <code>rsyslogd</code>，再转发汇总到宿主机的 <code>/var/log/syslog</code></td>
+      </tr>
+      <tr>
+        <th>升级与故障隔离</th>
+        <td>改完直接重跑进程</td>
+        <td>可以单独 <code>systemctl restart teamd</code> 或换镜像，不会把 <code>swss</code>、<code>syncd</code>、<code>bgp</code> 一起重启</td>
+      </tr>
+    </table>
+  </section>
+
+  <section>
+    <h2>2. 两种方式分别是怎么和外面交互的？</h2>
+
+    <div class="fig">
+      <svg viewBox="0 0 1040 390" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#1f6feb"/></marker>
+        </defs>
+        <!-- Left: App mode -->
+        <rect x="20" y="18" width="460" height="352" rx="12" fill="#f8fafc" stroke="#0e7c66"/>
+        <text x="250" y="46" text-anchor="middle" font-size="15" font-weight="700" fill="#0e7c66" font-family="Microsoft YaHei">方式 A：当普通 App 跑（实验 A / 纯 Linux）</text>
+
+        <rect x="60" y="72" width="160" height="54" rx="8" fill="#e8f1fe" stroke="#1f6feb"/>
+        <text x="140" y="96" text-anchor="middle" font-size="13" font-weight="700" fill="#0b2545" font-family="Microsoft YaHei">人 / 脚本</text>
+        <text x="140" y="114" text-anchor="middle" font-size="11" fill="#5c6b7a" font-family="Microsoft YaHei">命令行 -c JSON / teamdctl</text>
+
+        <rect x="280" y="72" width="160" height="54" rx="8" fill="#e7f6f2" stroke="#0e7c66"/>
+        <text x="360" y="96" text-anchor="middle" font-size="13" font-weight="700" fill="#0b2545" font-family="Microsoft YaHei">/var/run/teamd/*.sock</text>
+        <text x="360" y="114" text-anchor="middle" font-size="11" fill="#5c6b7a" font-family="Microsoft YaHei">本机任意进程可直接连</text>
+
+        <rect x="140" y="168" width="220" height="62" rx="10" fill="#fff6e6" stroke="#a15c07"/>
+        <text x="250" y="196" text-anchor="middle" font-size="14" font-weight="700" fill="#0b2545" font-family="Microsoft YaHei">teamd 进程</text>
+        <text x="250" y="216" text-anchor="middle" font-size="11" fill="#5c6b7a" font-family="Microsoft YaHei">前台终端日志 / syslog</text>
+
+        <rect x="90" y="278" width="320" height="66" rx="10" fill="#fff" stroke="#a15c07"/>
+        <text x="250" y="304" text-anchor="middle" font-size="13" font-weight="700" fill="#0b2545" font-family="Microsoft YaHei">Linux 内核（同一台机器）</text>
+        <text x="250" y="324" text-anchor="middle" font-size="11" fill="#5c6b7a" font-family="Microsoft YaHei">Netlink 建 team 口 + AF_PACKET 收发 LACPDU</text>
+
+        <line x1="140" y1="126" x2="210" y2="168" stroke="#1f6feb" stroke-width="2" marker-end="url(#arr)"/>
+        <line x1="360" y1="126" x2="290" y2="168" stroke="#1f6feb" stroke-width="2" marker-end="url(#arr)"/>
+        <line x1="250" y1="230" x2="250" y2="276" stroke="#1f6feb" stroke-width="2" marker-end="url(#arr)"/>
+
+        <!-- Right: Container mode -->
+        <rect x="510" y="18" width="510" height="352" rx="12" fill="#fff6e6" stroke="#a15c07"/>
+        <text x="765" y="46" text-anchor="middle" font-size="15" font-weight="700" fill="#a15c07" font-family="Microsoft YaHei">方式 B：放在 teamd 容器里（SONiC）</text>
+
+        <rect x="534" y="68" width="210" height="54" rx="8" fill="#e8f1fe" stroke="#1f6feb"/>
+        <text x="639" y="92" text-anchor="middle" font-size="13" font-weight="700" fill="#0b2545" font-family="Microsoft YaHei">Redis 套接字（挂载）</text>
+        <text x="639" y="110" text-anchor="middle" font-size="11" fill="#5c6b7a" font-family="Microsoft YaHei">/var/run/redis ↔ CONFIG/APPL/STATE</text>
+
+        <rect x="766" y="68" width="230" height="54" rx="8" fill="#e8f1fe" stroke="#1f6feb"/>
+        <text x="881" y="92" text-anchor="middle" font-size="13" font-weight="700" fill="#0b2545" font-family="Microsoft YaHei">目录挂载</text>
+        <text x="881" y="110" text-anchor="middle" font-size="11" fill="#5c6b7a" font-family="Microsoft YaHei">/var/warmboot、/etc/sonic(ro)、syslog</text>
+
+        <rect x="534" y="150" width="462" height="104" rx="10" fill="#fff" stroke="#a15c07" stroke-dasharray="5,3"/>
+        <text x="765" y="172" text-anchor="middle" font-size="12" font-weight="700" fill="#a15c07" font-family="Microsoft YaHei">容器内部私有：/var/run/teamd/*.sock（外面看不见）</text>
+        <text x="625" y="204" text-anchor="middle" font-size="13" font-weight="700" fill="#0b2545" font-family="Microsoft YaHei">teammgrd</text>
+        <text x="625" y="224" text-anchor="middle" font-size="11" fill="#5c6b7a" font-family="Microsoft YaHei">读 CONFIG → 起 teamd</text>
+        <text x="765" y="204" text-anchor="middle" font-size="13" font-weight="700" fill="#0b2545" font-family="Microsoft YaHei">teamd × N</text>
+        <text x="765" y="224" text-anchor="middle" font-size="11" fill="#5c6b7a" font-family="Microsoft YaHei">LACP 协议栈</text>
+        <text x="905" y="204" text-anchor="middle" font-size="13" font-weight="700" fill="#0b2545" font-family="Microsoft YaHei">teamsyncd / tlm</text>
+        <text x="905" y="224" text-anchor="middle" font-size="11" fill="#5c6b7a" font-family="Microsoft YaHei">写 APPL_DB / STATE_DB</text>
+
+        <rect x="605" y="282" width="320" height="66" rx="10" fill="#fff" stroke="#0e7c66"/>
+        <text x="765" y="308" text-anchor="middle" font-size="13" font-weight="700" fill="#0b2545" font-family="Microsoft YaHei">宿主机 Linux 内核（--net=host + NET_ADMIN）</text>
+        <text x="765" y="328" text-anchor="middle" font-size="11" fill="#5c6b7a" font-family="Microsoft YaHei">Netlink 建 team 口 + 物理口收发 LACPDU</text>
+
+        <line x1="639" y1="122" x2="639" y2="150" stroke="#1f6feb" stroke-width="2" marker-end="url(#arr)"/>
+        <line x1="881" y1="122" x2="881" y2="150" stroke="#1f6feb" stroke-width="2" marker-end="url(#arr)"/>
+        <line x1="765" y1="254" x2="765" y2="280" stroke="#1f6feb" stroke-width="2" marker-end="url(#arr)"/>
+      </svg>
+      <figcaption>左边直接面对人和内核；右边用 Redis 和挂载目录做边界，把 <code>/var/run/teamd</code> 关在容器内部。</figcaption>
+    </div>
+
+    <h3>A. 当普通 App 跑时，和外部只有 3 个接口</h3>
+    <ul>
+      <li><strong>对内核（向下）</strong>：通过 Netlink 创建 <code>team</code> 聚合口、把成员口加进去（enslave）；通过 <code>AF_PACKET</code> 原始套接字在成员口收发对端的 LACPDU 报文。</li>
+      <li><strong>对控制端（向上）</strong>：在 <code>/var/run/teamd/&lt;口名&gt;.sock</code> 打开本地 Unix 套接字。你在终端敲 <code>teamdctl</code> 就是直接连这个文件，查状态、加减成员口。</li>
+      <li><strong>对人（日志）</strong>：加 <code>-g</code> 在终端打印调试信息，加 <code>-d</code> 后台化后写进本机 syslog。<strong>没有 Redis，也没有芯片同步</strong>。</li>
+    </ul>
+
+    <h3>B. 放在 SONiC 容器里时，靠 <code>docker run</code> 打开了 5 条外部通道</h3>
+    <p>依据 <code>sonic-buildimage</code> 的 <code>rules/docker-teamd.mk</code> 和 <code>files/build_templates/docker_image_ctl.j2</code>：</p>
+    <table class="col4">
+      <tr>
+        <th>通道</th>
+        <th>Docker 挂载 / 参数</th>
+        <th>怎么交互</th>
+      </tr>
+      <tr>
+        <th>1. 网络与内核</th>
+        <td><code>--net=host</code><br><code>--cap-add=NET_ADMIN</code></td>
+        <td>不隔离网络！容器里的 <code>teamd</code> 直接看到宿主机的 <code>Ethernet0</code> 等口，直接向宿主机内核建 <code>PortChannel</code> 设备、在成员口收发 LACPDU；<code>teamsyncd</code> 也在容器里直接听宿主机内核的 Netlink 事件。</td>
+      </tr>
+      <tr>
+        <th>2. Redis 数据库</th>
+        <td><code>-v /var/run/redis:/var/run/redis:rw</code></td>
+        <td>把宿主机的 Redis Unix Socket 挂进容器。<strong>这是和其它容器（CLI、swss）通信的唯一业务总线</strong>：<br>
+          • <code>teammgrd</code> 从 <code>CONFIG_DB</code> 读配置；<br>
+          • <code>teamsyncd</code> 把聚合口和成员 enabled/disabled 写进 <code>APPL_DB</code>（给 <code>swss</code> 容器里的 <code>orchagent</code> 下发芯片 SAI）；<br>
+          • <code>teamsyncd</code> 和 <code>tlm_teamd</code> 把状态写进 <code>STATE_DB</code>（给 <code>show interfaces portchannel</code> 展示）。</td>
+      </tr>
+      <tr>
+        <th>3. 热重启状态</th>
+        <td><code>-v /host/warmboot:/var/warmboot</code></td>
+        <td><code>teammgrd</code> 启动 <code>teamd</code> 时传 <code>-L /var/warmboot/teamd/</code>，把 LACP 协商现场落盘到宿主机，容器热重启后能恢复，不震荡对端。</td>
+      </tr>
+      <tr>
+        <th>4. 公共配置</th>
+        <td><code>-v /etc/sonic:/etc/sonic:ro</code></td>
+        <td>只读读取 SONiC 平台级配置。</td>
+      </tr>
+      <tr>
+        <th>5. 日志与主机名</th>
+        <td>容器内 <code>rsyslogd</code> + <code>--uts=host</code></td>
+        <td>容器内各进程的日志经 rsyslog 送往宿主机 <code>/var/log/syslog</code>，宿主机直接 <code>grep teamd /var/log/syslog</code> 就能看。</td>
+      </tr>
+    </table>
+  </section>
+
+  <section>
+    <h2>3. 关键细节：什么东西被故意关在了容器里面？</h2>
+    <div class="ok">
+      <strong><code>/var/run/teamd/</code> 目录没有挂载到宿主机！</strong>
+    </div>
+    <ul>
+      <li><code>teamd</code> 进程的 Unix 控制套接字 <code>/var/run/teamd/PortChannel0001.sock</code> 和 PID 文件都在这个目录里，而且容器启动脚本 <code>start.sh</code> 每次都会先 <code>rm -f /var/run/teamd/*</code>。</li>
+      <li>结果就是：<strong>宿主机和其它容器（比如 <code>swss</code>）根本看不见这个 <code>.sock</code> 文件，没法直接对它跑 <code>teamdctl</code>。</strong></li>
+      <li>只有同在 <code>teamd</code> 容器里的 <code>teammgrd</code>（加减口）、<code>teamsyncd</code>（探活确认 teamd 就绪）、<code>tlm_teamd</code>（定期抠 JSON 状态）能连它——这正是把这几个进程全都打包进同一个 <code>teamd</code> 容器的原因。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>4. 常用查看命令对比</h2>
+
+    <span class="cmd-label">WSL（实验 A：teamd 当普通 App 直接跑在 WSL 里）</span>
+    <pre><code>/opt/libteam-dev/bin/teamdctl PortChannel0001 state view</code></pre>
+
+    <span class="cmd-label">SONiC 真机宿主机（通过 docker exec 进 teamd 容器调 teamdctl）</span>
+    <pre><code>docker exec -it teamd teamdctl PortChannel0001 state view</code></pre>
+
+    <span class="cmd-label">WSL（实验 B：docker-sonic-vs 把所有组件合在 vs 容器里）</span>
+    <pre><code>docker exec -it vs teamdctl PortChannel0001 state view</code></pre>
+
+    <span class="cmd-label">SONiC 真机宿主机（不进容器，从宿主机直接看汇总后的 syslog）</span>
+    <pre><code>grep -E "teamd|teammgrd|teamsyncd" /var/log/syslog | tail -n 50</code></pre>
+  </section>
+</main>
+</body>
+</html>

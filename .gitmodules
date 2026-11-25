@@ -1,0 +1,12 @@
+[submodule "src/libteam"]
+	path = src/libteam
+	url = https://github.com/jpirko/libteam.git
+[submodule "src/sonic-sairedis"]
+	path = src/sonic-sairedis
+	url = https://github.com/sonic-net/sonic-sairedis.git
+[submodule "src/sonic-swss"]
+	path = src/sonic-swss
+	url = https://github.com/sonic-net/sonic-swss.git
+[submodule "src/sonic-utilities"]
+	path = src/sonic-utilities
+	url = https://github.com/sonic-net/sonic-utilities.git

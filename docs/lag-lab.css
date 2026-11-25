@@ -1,0 +1,190 @@
+guide {
+  display: block;
+  font-family: "Microsoft YaHei", "Segoe UI", sans-serif;
+  max-width: 980px;
+  margin: 0 auto 48px;
+  padding: 24px 20px 64px;
+  color: #1c2834;
+  background: #f4f7fb;
+  line-height: 1.55;
+}
+
+banner {
+  display: block;
+  background: #0b2545;
+  color: #fff;
+  padding: 28px 32px;
+  border-radius: 12px;
+  margin-bottom: 20px;
+}
+
+banner name {
+  display: block;
+  font-size: 28px;
+  font-weight: 700;
+}
+
+banner lead {
+  display: block;
+  margin-top: 10px;
+  color: #d6e2f0;
+  font-size: 15px;
+}
+
+section, intro, pathmap, env {
+  display: block;
+  background: #fff;
+  margin: 16px 0;
+  padding: 18px 22px 22px;
+  border-radius: 10px;
+  box-shadow: 0 1px 2px rgba(11, 37, 69, 0.06);
+}
+
+h {
+  display: block;
+  font-size: 20px;
+  font-weight: 700;
+  color: #0b2545;
+  margin: 0 0 12px;
+}
+
+section[id="s8"] h,
+quick h {
+  color: #0e7c66;
+}
+
+p, note, warn, expect {
+  display: block;
+  margin: 8px 0;
+  font-size: 15px;
+}
+
+note {
+  background: #e8f1fe;
+  color: #1f6feb;
+  padding: 10px 12px;
+  border-radius: 8px;
+}
+
+warn {
+  background: #fff6e6;
+  color: #a15c07;
+  padding: 10px 12px;
+  border-radius: 8px;
+}
+
+expect {
+  background: #e7f6f2;
+  color: #0e7c66;
+  padding: 10px 12px;
+  border-radius: 8px;
+  font-family: Consolas, "Courier New", monospace;
+  white-space: pre-wrap;
+}
+
+row, item {
+  display: block;
+  padding: 6px 0;
+  border-bottom: 1px solid #e4e9f0;
+  font-size: 14px;
+}
+
+row:last-child, item:last-child {
+  border-bottom: 0;
+}
+
+k {
+  font-weight: 700;
+  color: #0b2545;
+  margin-right: 8px;
+}
+
+path {
+  font-family: Consolas, "Courier New", monospace;
+  font-size: 13px;
+}
+
+path[os="windows"] {
+  color: #1f6feb;
+}
+
+path[os="wsl"] {
+  color: #0e7c66;
+}
+
+path[os="docker"] {
+  color: #a15c07;
+}
+
+cmd {
+  display: block;
+  background: #0b2545;
+  color: #e8f1fe;
+  padding: 12px 14px 14px;
+  border-radius: 8px;
+  white-space: pre-wrap;
+  font-family: Consolas, "Courier New", monospace;
+  font-size: 13px;
+  margin: 12px 0;
+  overflow-x: auto;
+}
+
+cmd::before {
+  display: block;
+  font-family: "Microsoft YaHei", sans-serif;
+  font-size: 12px;
+  font-weight: 700;
+  margin-bottom: 8px;
+  letter-spacing: 0.02em;
+}
+
+cmd[os="windows"]::before {
+  content: "Windows  ·  PowerShell";
+  color: #7ee0c6;
+}
+
+cmd[os="wsl"]::before {
+  content: "WSL  ·  Ubuntu root";
+  color: #8fd3ff;
+}
+
+cmd[os="docker"]::before {
+  content: "WSL  ·  docker 容器 vs";
+  color: #f0c27a;
+}
+
+step {
+  display: block;
+  margin: 14px 0 18px;
+  padding-left: 12px;
+  border-left: 3px solid #1f6feb;
+}
+
+step n {
+  display: inline-block;
+  background: #1f6feb;
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 10px;
+  margin-right: 8px;
+}
+
+step title {
+  display: inline;
+  font-weight: 700;
+  color: #0b2545;
+}
+
+topo {
+  display: block;
+  background: #f8fafc;
+  border: 1px solid #e4e9f0;
+  border-radius: 8px;
+  padding: 12px;
+  white-space: pre;
+  font-family: Consolas, "Courier New", monospace;
+  font-size: 13px;
+  overflow-x: auto;
+}

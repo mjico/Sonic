@@ -1,0 +1,12 @@
+# Office 临时锁文件
+~$*
+
+# Python 缓存
+__pycache__/
+*.py[cod]
+
+# 操作系统与编辑器临时文件
+Thumbs.db
+Desktop.ini
+.DS_Store
+*.swp

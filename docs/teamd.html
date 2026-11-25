@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SONiC teamd 容器详解</title>
+  <style>
+    body { margin: 0; background: #f4f7fb; color: #1c2834; font-family: "Microsoft YaHei", "Segoe UI", sans-serif; line-height: 1.55; }
+    main { max-width: 1100px; margin: 0 auto; padding: 28px 20px 64px; }
+    header { background: #0b2545; color: #fff; padding: 28px 32px; border-radius: 12px; }
+    header h1 { margin: 0 0 10px; font-size: 26px; }
+    header p { margin: 0; color: #d6e2f0; }
+    section { background: #fff; margin: 16px 0; padding: 18px 22px 22px; border-radius: 10px; box-shadow: 0 1px 2px rgba(11,37,69,.06); }
+    h2 { margin: 0 0 12px; font-size: 20px; color: #0b2545; }
+    h3 { font-size: 16px; color: #0e7c66; margin: 18px 0 8px; }
+    table { width: 100%; border-collapse: collapse; font-size: 14px; }
+    th, td { text-align: left; vertical-align: top; padding: 8px 10px; border-bottom: 1px solid #e4e9f0; }
+    th { color: #5c6b7a; font-weight: 600; }
+    code, pre { font-family: Consolas, "Courier New", monospace; }
+    code { color: #1f6feb; font-size: 13px; }
+    pre { background: #0b2545; color: #e8f1fe; padding: 14px 16px; border-radius: 8px; overflow-x: auto; font-size: 13px; }
+    .note { background: #e8f1fe; color: #1f6feb; padding: 10px 12px; border-radius: 8px; }
+    .warn { background: #fff6e6; color: #a15c07; padding: 10px 12px; border-radius: 8px; }
+    .ok { background: #e7f6f2; color: #0e7c66; padding: 10px 12px; border-radius: 8px; }
+    .fig { margin: 16px 0 8px; overflow-x: auto; background: #f8fafc; border: 1px solid #e4e9f0; border-radius: 10px; padding: 12px 8px; }
+    .fig svg { display: block; margin: 0 auto; max-width: 100%; height: auto; }
+    figcaption { display: block; font-size: 13px; color: #5c6b7a; margin: 4px 0 8px; text-align: center; }
+    a { color: #1f6feb; }
+    ul { margin: 8px 0 0; padding-left: 22px; }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>SONiC teamd 容器详解</h1>
+    <p>镜像 <code style="color:#7ee0c6">docker-teamd</code>。容器名 <code style="color:#7ee0c6">teamd</code>。这是 LAG/LACP 的 Linux 侧：起协议、加成员、灌统计。配置入口和芯片不在这里。</p>
+  </header>
+
+  <section>
+    <p class="note">相关页面：<a href="teamd-container-vs-app.html">容器 vs App 对比</a>　<a href="swss.html">SWSS 详解</a>　<a href="src-overview.html">src 代码结构</a>　<a href="lag-lab.md">实验手册</a>　<a href="project-status.html">需求与进展</a>　同内容 Markdown：<a href="teamd.md">teamd.md</a></p>
+  </section>
+
+  <section>
+    <h2>1. 三个容易混的名字</h2>
+    <table>
+      <tr><th>名字</th><th>是什么</th></tr>
+      <tr><td>teamd 容器</td><td>SONiC 的 <code>docker-teamd</code>。里面同时跑 teammgrd、若干 teamd、teamsyncd、tlm_teamd，外加 teamdctl 客户端</td></tr>
+      <tr><td>teamd 进程</td><td>libteam 的守护进程。<strong>一条 PortChannel 一个进程</strong>。路径 <code>/usr/bin/teamd</code></td></tr>
+      <tr><td>libteam</td><td>上游聚合库。LACP 状态机在 <code>teamd/teamd_runner_lacp.c</code>，不是 SONiC 自己写的</td></tr>
+    </table>
+    <p>容器几乎总会起来，和 database / swss / syncd 同一档。FEATURE 关掉就没有 PortChannel 协议。用 host 网络并加 <code>NET_ADMIN</code> 能力：必须建内核 team 设备、收发 LACPDU。和外面怎么交互见第 4 节。</p>
+    <p class="warn">docker-sonic-vs 把这些进程和 swss、syncd 塞进同一个 vs 容器。实验 A 更进一步，本机直接跑 teamd，没有这个容器。</p>
+  </section>
+
+  <section>
+    <h2>2. 容器里有什么</h2>
+    <table>
+      <tr><th>进程</th><th>个数</th><th>仓库</th><th>干什么</th></tr>
+      <tr><td>teammgrd</td><td>1</td><td>sonic-swss <code>cfgmgr/</code></td><td>订 CONFIG_DB，exec teamd，teamdctl 加/删成员，<code>ip link set</code></td></tr>
+      <tr><td>teamd</td><td>每个 LAG 一个</td><td>libteam</td><td>LACP 状态机、LACPDU、内核 team 设备</td></tr>
+      <tr><td>teamsyncd</td><td>1</td><td>sonic-swss <code>teamsyncd/</code></td><td>听内核 team 的 netlink，写 APPL_DB <code>LAG_TABLE</code> / <code>LAG_MEMBER_TABLE</code> 和 STATE_DB</td></tr>
+      <tr><td>teamdctl</td><td>按需调用</td><td>libteam <code>utils/</code></td><td>连 teamd 的 Unix 套接字。不是常驻守护进程</td></tr>
+      <tr><td>tlm_teamd</td><td>1</td><td>sonic-swss <code>tlm_teamd/</code></td><td>用 teamdctl 抠 JSON，写入 STATE_DB，给 <code>show</code> 用</td></tr>
+    </table>
+    <p>teammgrd、teamsyncd、tlm_teamd 的源码在 sonic-swss，<strong>部署却在 teamd 容器</strong>，不在 swss 容器。依据是 sonic-buildimage 的 <code>dockers/docker-teamd/supervisord.conf.common.j2</code>：三个都作为 <code>[program:...]</code> 写在里面；swss 容器的同名模板里没有 teamsyncd。</p>
+    <p>supervisord 启动顺序：先 <code>rsyslogd</code>，再 <code>start.sh</code>（清空 <code>/var/run/teamd/*</code>、建 <code>/var/warmboot/teamd</code>），然后 teammgrd；teamsyncd 等 teammgrd 跑起来再起；tlm_teamd 等 start.sh 结束。</p>
+  </section>
+
+  <section>
+    <h2>3. 在系统里的位置</h2>
+    <div class="fig">
+      <svg viewBox="0 0 1040 430" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#1f6feb"/></marker>
+        </defs>
+        <rect x="20" y="16" width="200" height="52" rx="10" fill="#e8f1fe" stroke="#1f6feb"/>
+        <text x="120" y="46" text-anchor="middle" font-size="14" font-weight="700" fill="#0b2545" font-family="Microsoft YaHei">CLI / YANG</text>
+        <line x1="220" y1="42" x2="268" y2="42" stroke="#1f6feb" stroke-width="2" marker-end="url(#a)"/>
+        <rect x="270" y="16" width="240" height="52" rx="10" fill="#e8f1fe" stroke="#1f6feb"/>
+        <text x="390" y="38" text-anchor="middle" font-size="14" font-weight="700" fill="#0b2545" font-family="Microsoft YaHei">CONFIG_DB 库 4</text>
+        <text x="390" y="56" text-anchor="middle" font-size="11" fill="#5c6b7a" font-family="Microsoft YaHei">database 容器</text>
+        <line x1="390" y1="68" x2="390" y2="108" stroke="#1f6feb" stroke-width="2" marker-end="url(#a)"/>
+
+        <rect x="20" y="112" width="740" height="168" rx="12" fill="#fff6e6" stroke="#a15c07"/>
+        <text x="40" y="138" font-size="14" font-weight="700" fill="#a15c07" font-family="Microsoft YaHei">teamd 容器　docker-teamd</text>
+        <rect x="40" y="154" width="220" height="104" rx="8" fill="#e7f6f2" stroke="#0e7c66"/>
+        <text x="150" y="190" text-anchor="middle" font-size="13" font-weight="700" fill="#0b2545" font-family="Microsoft YaHei">teammgrd</text>
+        <text x="150" y="212" text-anchor="middle" font-size="11" fill="#5c6b7a" font-family="Microsoft YaHei">订 PORTCHANNEL</text>
+        <text x="150" y="230" text-anchor="middle" font-size="11" fill="#5c6b7a" font-family="Microsoft YaHei">exec / teamdctl / ip</text>
+        <rect x="280" y="154" width="220" height="104" rx="8" fill="#fff" stroke="#a15c07"/>
+        <text x="390" y="190" text-anchor="middle" font-size="13" font-weight="700" fill="#0b2545" font-family="Microsoft YaHei">teamd × N</text>
+        <text x="390" y="212" text-anchor="middle" font-size="11" fill="#5c6b7a" font-family="Microsoft YaHei">LACP + 内核 team</text>
+        <text x="390" y="230" text-anchor="middle" font-size="11" fill="#5c6b7a" font-family="Microsoft YaHei">对端 LACPDU</text>
+        <rect x="520" y="154" width="220" height="104" rx="8" fill="#e7f6f2" stroke="#0e7c66"/>
+        <text x="630" y="184" text-anchor="middle" font-size="13" font-weight="700" fill="#0b2545" font-family="Microsoft YaHei">teamsyncd</text>
+        <text x="630" y="202" text-anchor="middle" font-size="11" fill="#5c6b7a" font-family="Microsoft YaHei">netlink → APPL_DB</text>
+        <text x="630" y="228" text-anchor="middle" font-size="13" font-weight="700" fill="#0b2545" font-family="Microsoft YaHei">tlm_teamd</text>
+        <text x="630" y="246" text-anchor="middle" font-size="11" fill="#5c6b7a" font-family="Microsoft YaHei">teamdctl dump → STATE_DB</text>
+
+        <rect x="780" y="112" width="240" height="168" rx="12" fill="#f8fafc" stroke="#0e7c66"/>
+        <text x="900" y="138" text-anchor="middle" font-size="14" font-weight="700" fill="#0e7c66" font-family="Microsoft YaHei">swss 容器</text>
+        <text x="900" y="200" text-anchor="middle" font-size="13" font-weight="700" fill="#0b2545" font-family="Microsoft YaHei">orchagent</text>
+        <text x="900" y="220" text-anchor="middle" font-size="11" fill="#5c6b7a" font-family="Microsoft YaHei">读 APPL_DB</text>
+        <text x="900" y="240" text-anchor="middle" font-size="11" fill="#5c6b7a" font-family="Microsoft YaHei">SAI create_lag</text>
+
+        <line x1="390" y1="280" x2="390" y2="328" stroke="#1f6feb" stroke-width="2" marker-end="url(#a)"/>
+        <line x1="900" y1="280" x2="900" y2="328" stroke="#1f6feb" stroke-width="2" marker-end="url(#a)"/>
+        <rect x="20" y="332" width="740" height="58" rx="10" fill="#fff" stroke="#a15c07"/>
+        <text x="390" y="356" text-anchor="middle" font-size="13" font-weight="700" fill="#0b2545" font-family="Microsoft YaHei">Linux 内核 team 设备</text>
+        <text x="390" y="374" text-anchor="middle" font-size="11" fill="#5c6b7a" font-family="Microsoft YaHei">成员口必须先 down 再 enslaving；team 设备要先 up 才会发 LACPDU</text>
+        <rect x="780" y="332" width="240" height="58" rx="10" fill="#fff6e6" stroke="#a15c07"/>
+        <text x="900" y="356" text-anchor="middle" font-size="13" font-weight="700" fill="#0b2545" font-family="Microsoft YaHei">syncd → Switch</text>
+        <text x="900" y="374" text-anchor="middle" font-size="11" fill="#5c6b7a" font-family="Microsoft YaHei">不在 teamd 容器</text>
+      </svg>
+    </div>
+    <figcaption>teamd 容器管 Linux 侧协议，并把内核状态写进 APPL_DB。swss 容器的 orchagent 读 APPL_DB 建 SAI LAG，syncd 下到芯片。</figcaption>
+  </section>
+
+  <section>
+    <h2>4. 和容器外怎么交互</h2>
+    <p>依据 sonic-buildimage 的 <code>rules/docker-teamd.mk</code>（容器自己的参数）和 <code>files/build_templates/docker_image_ctl.j2</code>（所有容器共用的 <code>docker run</code> 模板）。</p>
+    <table>
+      <tr><th>通道</th><th>怎么做到的</th><th>用来干什么</th></tr>
+      <tr><td>网络 / 内核</td><td><code>--net=host</code>（多 ASIC 时是 <code>--net=container:database&lt;N&gt;</code>），加 <code>--cap-add=NET_ADMIN</code></td><td>看见 Ethernet 口；netlink 建 team 设备、enslave；收发 LACPDU；<code>ip link set</code></td></tr>
+      <tr><td>Redis</td><td>宿主机 <code>/var/run/redis&lt;N&gt;</code> 挂进容器 <code>/var/run/redis</code></td><td>读 CONFIG_DB，写 APPL_DB / STATE_DB。和 swss、CLI 的全部交流都走这里</td></tr>
+      <tr><td>热重启目录</td><td>宿主机 <code>/host/warmboot</code> 挂成容器 <code>/var/warmboot</code></td><td>teammgrd 的 <code>-L /var/warmboot/teamd/</code>，重启后还能读回 LACP 对端信息</td></tr>
+      <tr><td>配置文件</td><td><code>/etc/sonic</code> 只读挂入</td><td>读 SONiC 公共配置</td></tr>
+      <tr><td>日志</td><td>容器内 rsyslogd，各进程 stdout/stderr 也交给 syslog</td><td>见日志一节；<code>show logging</code> 在宿主机看 <code>/var/log/syslog</code></td></tr>
+      <tr><td>主机名</td><td><code>--uts=host</code></td><td>日志里的主机名和宿主机一致</td></tr>
+    </table>
+    <p class="warn"><code>/var/run/teamd</code> <strong>没有挂出去</strong>，是容器私有目录，<code>start.sh</code> 启动时还会清空。teamd 的控制套接字 <code>/var/run/teamd/&lt;LAG&gt;.sock</code> 和 PID 文件都在这里，所以只有同一个容器里的 teammgrd、teamsyncd、tlm_teamd 能用 teamdctl 连它。这也是 teamsyncd 必须和 teamd 放在一起的原因。</p>
+    <p>宿主机上要直接操作 teamd，只能进容器：<code>docker exec -it teamd teamdctl PortChannel0001 state view</code>。</p>
+  </section>
+
+  <section>
+    <h2>5. teammgrd</h2>
+    <p>入口 <code>cfgmgr/teammgrd.cpp</code>。热重启登记名是应用 <code>teammgrd</code>、容器 <code>teamd</code>。订阅三张表：</p>
+    <table>
+      <tr><th>表</th><th>库</th><th>触发</th></tr>
+      <tr><td>PORTCHANNEL</td><td>CONFIG_DB</td><td>addLag / removeLag，admin、mtu、learn_mode、tpid、system_mac</td></tr>
+      <tr><td>PORTCHANNEL_MEMBER</td><td>CONFIG_DB</td><td>addLagMember / removeLagMember</td></tr>
+      <tr><td>PORT</td><td>STATE_DB</td><td>口还没 ready 时重试加成员</td></tr>
+    </table>
+    <p>MAC 从 CONFIG_DB <code>DEVICE_METADATA|localhost</code> 的 <code>mac</code> 读出来，写进 teamd JSON 的 <code>hwaddr</code>。</p>
+
+    <h3>起一条 PortChannel</h3>
+    <p><code>addLag()</code> 拼 JSON，runner <strong>写死</strong> <code>"name":"lacp"</code>。YANG 虽有 <code>lag_type</code>（LACP / STATIC），这份 teammgrd 没有按它改 runner。</p>
+<pre>{"device":"PortChannel0001",
+ "hwaddr":"&lt;switch mac&gt;",
+ "runner":{"active":true,"name":"lacp","min_ports":&lt;min_links&gt;,"fallback":true,"fast_rate":true}}</pre>
+    <p>实际命令（冷启动，<code>shellcmd.h</code> 里 <code>TEAMD_CMD</code> 是 <code>/usr/bin/teamd</code>）：</p>
+<pre>/usr/bin/teamd -r -t PortChannel0001 -c '&lt;上面那段 JSON&gt;' -L /var/warmboot/teamd/ -g -d</pre>
+    <p>热启动把 <code>-r</code> 换成 <code>-w -o</code>。PID 文件 <code>/var/run/teamd/PortChannel0001.pid</code>。删 LAG 时读 pid 发 SIGTERM。</p>
+    <p>起来之后：<code>ip link set</code> admin/mtu；learn_mode、tpid、system_mac 再写 APPL_DB（system_mac 先改内核再写 APP/STATE）。</p>
+
+    <h3>加成员</h3>
+    <p>内核 team 拒绝 enslaving 一个已经 UP 的口。顺序是：</p>
+<pre>ip link set dev Ethernet0 down
+teamdctl PortChannel0001 port config update Ethernet0 '{"lacp_key":10001,"link_watch":{"name":"ethtool"}}'
+teamdctl PortChannel0001 port add Ethernet0
+ip link set dev Ethernet0 &lt;CONFIG 里的 admin_status&gt;</pre>
+    <p>成员 MTU 跟 master。默认 admin 是 down、MTU 9100（<code>portmgr.h</code>）。</p>
+
+    <h3>lacp_key</h3>
+    <table>
+      <tr><th>CONFIG 值</th><th>结果</th></tr>
+      <tr><td><code>auto</code></td><td>名字里第一位数字起到末尾，前面再加 <code>1</code>。PortChannel0001 → 10001（不是 1001）</td></tr>
+      <tr><td>数字</td><td>用这个数</td></tr>
+      <tr><td>空 / 没有字段</td><td>0，兼容旧配置</td></tr>
+    </table>
+  </section>
+
+  <section>
+    <h2>6. teamd 进程（libteam）</h2>
+    <p>上游 jpirko/libteam。一个 LAG 一个进程。默认 runner 在 libteam 里是 roundrobin；SONiC 启动时用 JSON 改成 lacp。</p>
+    <table>
+      <tr><th>能力</th><th>SONiC PortChannel 用不用</th></tr>
+      <tr><td>runner：lacp</td><td>用。状态机 <code>teamd_runner_lacp.c</code>，LACPDU 按 IEEE 802.3ad</td></tr>
+      <tr><td>runner：broadcast / roundrobin / random / activebackup / loadbalance</td><td>二进制里有，teammgrd 不选</td></tr>
+      <tr><td>link watch：ethtool</td><td>用。成员 JSON 写死 ethtool</td></tr>
+      <tr><td>link watch：arp_ping / nsna_ping / tipc</td><td>有，不用</td></tr>
+      <tr><td>Unix 套接字（teamdctl）</td><td>用</td></tr>
+      <tr><td>DBus / ZMQ</td><td>可选编译，SONiC 路径不靠它</td></tr>
+    </table>
+    <p class="warn">实验里踩过的坑：uid 0 会打 “not intended to be run as root”，进程照样跑。成员口必须先 down。team 设备 admin down 时 <code>lacpdu_send()</code> 直接 return，要先 up team 设备再加口。初始 LACP 定时器 30s，对端宣告 fast 才会变快。</p>
+    <p>CPU 发出的流量由内核 team 哈希；线卡转发哈希是 SAI LAG，在 syncd，不是这个进程。</p>
+  </section>
+
+  <section>
+    <h2>7. teamdctl</h2>
+    <p>客户端，不是守护进程。teammgrd 加口、teamsyncd 探活、tlm_teamd 抠 dump、实验里 <code>state view</code> 都走它。本机：</p>
+<pre>teamdctl PortChannel0001 state view
+teamdctl PortChannel0001 port add Ethernet0
+teamdctl PortChannel0001 port remove Ethernet0</pre>
+    <p>源码 <code>libteam/utils/teamdctl.c</code>。Lab A 可以手工调；真机上配置仍应走 CONFIG_DB → teammgrd，不要长期绕过。</p>
+  </section>
+
+  <section>
+    <h2>8. teamsyncd</h2>
+    <p>入口 <code>teamsyncd/teamsyncd.cpp</code>，主体 <code>teamsync.cpp</code>。热重启登记名是应用 <code>teamsyncd</code>、容器 <code>teamd</code>。</p>
+    <ul>
+      <li>订 netlink <code>RTNLGRP_LINK</code>，只处理类型为 <code>team</code> 的设备</li>
+      <li>设备出现：写 APPL_DB <code>LAG_TABLE:&lt;名字&gt;</code>（admin/oper/mtu/state=ok），再用 teamdctl 连一次 teamd 确认它活着，然后写 STATE_DB <code>LAG_TABLE|&lt;名字&gt;</code></li>
+      <li>用 libteam 的事件跟踪成员，写 <code>LAG_MEMBER_TABLE:&lt;名字&gt;:&lt;成员&gt;</code> 的 enabled / disabled</li>
+      <li>设备删除：两库一起删</li>
+    </ul>
+    <p>orchagent 的 PortsOrch 只认这些 APPL_DB 表，据此调 SAI <code>create_lag</code> / <code>create_lag_member</code>。</p>
+  </section>
+
+  <section>
+    <h2>9. tlm_teamd</h2>
+    <p>订 STATE_DB 的 <code>LAG_TABLE</code>（teamsyncd 建好 LAG 之后）。对每个 LAG 连 teamdctl，把 dump 拆进 STATE_DB，键 <code>LAG_TABLE|&lt;名字&gt;</code> 以及成员口。</p>
+    <p>从 dump 抽出的字段（<code>values_store.h</code>）：</p>
+    <table>
+      <tr><th>对象</th><th>字段例子</th></tr>
+      <tr><td>LAG</td><td>kernel_team_mode_name、pid、runner.active / fallback / fast_rate、ifindex、MAC</td></tr>
+      <tr><td>成员</td><td>link.up、ethtool watch、actor/partner LACPDU（port、state、system）、aggregator.selected、runner.selected、runner.state</td></tr>
+    </table>
+    <p>这是给 <code>show interfaces portchannel</code> 看的统计和协商细节。成员 enabled/disabled 推进 APPL_DB 是同一个容器里的 <strong>teamsyncd</strong>，tlm_teamd 不替代它。</p>
+  </section>
+
+  <section>
+    <h2>10. 这个容器没有什么</h2>
+    <ul>
+      <li>CLI、YANG：sonic-utilities / sonic-buildimage</li>
+      <li>Redis 服务：database 容器</li>
+      <li>orchagent 和其它 *mgrd / *syncd：swss 容器</li>
+      <li>syncd、厂商 SAI：syncd 容器</li>
+      <li>静态 LAG runner：当前 teammgrd 只生成 lacp</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>11. 本地文件</h2>
+    <table>
+      <tr><th>内容</th><th>Windows 路径</th></tr>
+      <tr><td>teammgrd 入口</td><td><code>D:\AI_Proj\Sonic\src\sonic-swss\cfgmgr\teammgrd.cpp</code></td></tr>
+      <tr><td>addLag / 成员 / lacp_key</td><td><code>D:\AI_Proj\Sonic\src\sonic-swss\cfgmgr\teammgr.cpp</code></td></tr>
+      <tr><td>teamd / teamdctl 路径常量</td><td><code>D:\AI_Proj\Sonic\src\sonic-swss\cfgmgr\shellcmd.h</code></td></tr>
+      <tr><td>teamsyncd</td><td><code>D:\AI_Proj\Sonic\src\sonic-swss\teamsyncd\teamsync.cpp</code></td></tr>
+      <tr><td>tlm_teamd</td><td><code>D:\AI_Proj\Sonic\src\sonic-swss\tlm_teamd\</code></td></tr>
+      <tr><td>LACP 状态机</td><td><code>D:\AI_Proj\Sonic\src\libteam\teamd\teamd_runner_lacp.c</code></td></tr>
+      <tr><td>teamdctl</td><td><code>D:\AI_Proj\Sonic\src\libteam\utils\teamdctl.c</code></td></tr>
+      <tr><td>实验 A 编译出的 teamd</td><td>WSL <code>/opt/libteam-dev/bin/teamd</code>（1.32）；容器里是 <code>/usr/bin/teamd</code></td></tr>
+    </table>
+    <p>WSL 同一份：把盘符换成 <code>/mnt/d/AI_Proj/Sonic/...</code>。改协议并验证用实验手册第 8 节，不要在 Windows 那份 libteam 上编译。</p>
+  </section>
+</main>
+</body>
+</html>

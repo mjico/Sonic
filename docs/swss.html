@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SONiC SWSS 详解</title>
+  <style>
+    body { margin: 0; background: #f4f7fb; color: #1c2834; font-family: "Microsoft YaHei", "Segoe UI", sans-serif; line-height: 1.55; }
+    main { max-width: 1100px; margin: 0 auto; padding: 28px 20px 64px; }
+    header { background: #0b2545; color: #fff; padding: 28px 32px; border-radius: 12px; }
+    header h1 { margin: 0 0 10px; font-size: 26px; }
+    header p { margin: 0; color: #d6e2f0; }
+    section { background: #fff; margin: 16px 0; padding: 18px 22px 22px; border-radius: 10px; box-shadow: 0 1px 2px rgba(11,37,69,.06); }
+    h2 { margin: 0 0 12px; font-size: 20px; color: #0b2545; }
+    h3 { font-size: 16px; color: #0e7c66; margin: 18px 0 8px; }
+    table { width: 100%; border-collapse: collapse; font-size: 14px; }
+    th, td { text-align: left; vertical-align: top; padding: 8px 10px; border-bottom: 1px solid #e4e9f0; }
+    th { color: #5c6b7a; font-weight: 600; }
+    code, pre { font-family: Consolas, "Courier New", monospace; }
+    code { color: #1f6feb; font-size: 13px; }
+    pre { background: #0b2545; color: #e8f1fe; padding: 14px 16px; border-radius: 8px; overflow-x: auto; font-size: 13px; }
+    .note { background: #e8f1fe; color: #1f6feb; padding: 10px 12px; border-radius: 8px; }
+    .warn { background: #fff6e6; color: #a15c07; padding: 10px 12px; border-radius: 8px; }
+    .ok { background: #e7f6f2; color: #0e7c66; padding: 10px 12px; border-radius: 8px; }
+    .fig { margin: 16px 0 8px; overflow-x: auto; background: #f8fafc; border: 1px solid #e4e9f0; border-radius: 10px; padding: 12px 8px; }
+    .fig svg { display: block; margin: 0 auto; max-width: 100%; height: auto; }
+    figcaption { display: block; font-size: 13px; color: #5c6b7a; margin: 4px 0 8px; text-align: center; }
+    a { color: #1f6feb; }
+    .tag { display: inline-block; font-size: 11px; padding: 1px 8px; border-radius: 10px; margin-right: 4px; }
+    .tag-core { background: #e8f1fe; color: #1f6feb; }
+    .tag-feat { background: #fff6e6; color: #a15c07; }
+    .tag-lag { background: #e7f6f2; color: #0e7c66; }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>SONiC SWSS 详解</h1>
+    <p>SWitch State Service。仓库在 <code style="color:#7ee0c6">D:\AI_Proj\Sonic\src\sonic-swss</code>。它不是一份“完整库”，而是一堆守护进程。</p>
+  </header>
+
+  <section>
+    <p class="note">相关页面：<a href="project-status.html">需求与进展</a>　<a href="src-overview.html">src 代码结构</a>　<a href="teamd.html">teamd 容器</a>　<a href="lag-lab.md">lag-lab.md</a>　<a href="lag-lab.xml">lag-lab.xml</a>　同内容 Markdown：<a href="swss.md">swss.md</a></p>
+  </section>
+
+  <section>
+    <h2>1. 那些容器是全部，还是典型的？</h2>
+    <p>你列的 <code>database / swss / syncd / bgp / lldp / pmon / telemetry / mgmt</code> 是<strong>一台交换机上几乎总会看到的核心容器</strong>，不是完整清单。真实镜像里还有不少按功能开关的容器。看 <code>docker ps</code> 或 CONFIG_DB 的 <code>FEATURE</code> 表。</p>
+
+    <h3>几乎总会起来（核心）</h3>
+    <table>
+      <tr><th>容器名</th><th>镜像</th><th>干什么</th></tr>
+      <tr><td>database</td><td>docker-database</td><td>Redis：CONFIG / APPL / STATE / ASIC 等库</td></tr>
+      <tr><td>swss</td><td>docker-orchagent</td><td>orchagent 和多数 *syncd / *mgrd</td></tr>
+      <tr><td>teamd</td><td>docker-teamd</td><td>LAG/LACP：teammgrd、teamd、teamsyncd、tlm_teamd、teamdctl。和 swss 一样几乎总会起来</td></tr>
+      <tr><td>syncd</td><td>docker-syncd-*</td><td>读 ASIC_DB，通知交换机（厂商 SAI）</td></tr>
+      <tr><td>bgp</td><td>docker-fpm-frr</td><td>FRR / bgpd / zebra，路由</td></tr>
+      <tr><td>lldp</td><td>docker-lldp</td><td>LLDP</td></tr>
+      <tr><td>pmon</td><td>docker-platform-monitor</td><td>光模块、风扇、电源、温度</td></tr>
+      <tr><td>telemetry</td><td>docker-sonic-telemetry / gnmi</td><td>遥测</td></tr>
+      <tr><td>mgmt / mgmt-framework</td><td>docker-sonic-mgmt-framework</td><td>管理面 REST / gNMI 一类</td></tr>
+    </table>
+
+    <p class="ok">相对你原来列的那几个名字，核心表里多了 <strong>teamd</strong>。它不是 FEATURE 可选项，LAG 要它。进程清单见第 3 节。</p>
+
+    <h3>常见、按 FEATURE 开关</h3>
+    <table>
+      <tr><th>容器</th><th>作用</th></tr>
+      <tr><td>dhcp_relay</td><td>DHCP 中继</td></tr>
+      <tr><td>radv</td><td>IPv6 路由通告（docker-router-advertiser）</td></tr>
+      <tr><td>snmp</td><td>SNMP</td></tr>
+      <tr><td>nat</td><td>NAT</td></tr>
+      <tr><td>sflow</td><td>sFlow</td></tr>
+      <tr><td>macsec</td><td>MACsec</td></tr>
+      <tr><td>eventd</td><td>事件</td></tr>
+      <tr><td>restapi</td><td>REST API</td></tr>
+      <tr><td>iccpd</td><td>MCLAG / ICCP</td></tr>
+      <tr><td>mux</td><td>dual-tor mux</td></tr>
+      <tr><td>stp</td><td>生成树</td></tr>
+    </table>
+    <p>buildimage 的 <code>dockers/</code> 里还有 bmp、otel、p4rt、pde、dash-ha 等，平台或版本不同才会编进去。完整集合以该镜像的 FEATURE 和 docker ps 为准。</p>
+  </section>
+
+  <section>
+    <h2>2. sonic-swss 是不是完整的库？</h2>
+    <p class="ok">不是库。README 写的是：<strong>SWitch State Service 是一组软件</strong>，给网络应用和交换机硬件提供数据库接口和状态表示。</p>
+    <table>
+      <tr><th>名字</th><th>是什么</th><th>这份工作区有没有</th></tr>
+      <tr><td>sonic-swss</td><td>守护进程集合：orchagent、teamsyncd、teammgrd、portsyncd……编出来是一堆可执行文件，打进 swss.deb</td><td>有，<code>src/sonic-swss</code></td></tr>
+      <tr><td>sonic-swss-common</td><td>真正的共享库 <code>libswsscommon</code>：Redis 连接、ProducerStateTable、NetLink 封装。swss 里每个进程都链接它</td><td><strong>没有克隆</strong></td></tr>
+      <tr><td>sonic-sairedis</td><td>SAI Redis 客户端 + syncd。orchagent 链接 libsairedis，syncd 不在 swss 仓库</td><td>有，<code>src/sonic-sairedis</code></td></tr>
+      <tr><td>libteam</td><td>teamd / teamdctl。LACP 不在 swss 里</td><td>有，<code>src/libteam</code></td></tr>
+    </table>
+    <p>另外：<strong>源码在 sonic-swss，不等于进程都跑在 swss 容器。</strong> <code>teammgrd</code>、<code>teamsyncd</code>、<code>tlm_teamd</code> 源码在 sonic-swss，部署在 <strong>teamd 容器</strong>。</p>
+  </section>
+
+  <section>
+    <h2>3. teamd 容器</h2>
+    <p>镜像 <code>docker-teamd</code>。host 网络、特权，因为必须建内核 team 设备、收发 LACPDU。没有它就没有 PortChannel 协议进程。进程、JSON、lacp_key、tlm_teamd 见 <a href="teamd.html">teamd 容器详解</a>。</p>
+    <table>
+      <tr><th>进程</th><th>来自哪个仓库</th><th>干什么</th></tr>
+      <tr><td>teammgrd</td><td>sonic-swss <code>cfgmgr/</code></td><td>订 CONFIG_DB <code>PORTCHANNEL</code> / <code>PORTCHANNEL_MEMBER</code>。每个 LAG <code>exec</code> 一个 teamd；<code>teamdctl port add/remove</code>；<code>ip link set</code> admin/mtu</td></tr>
+      <tr><td>teamd × N</td><td>libteam</td><td>一条 PortChannel 一个进程。当前 teammgrd 生成的 JSON runner 写死为 <code>lacp</code></td></tr>
+      <tr><td>teamsyncd</td><td>sonic-swss <code>teamsyncd/</code></td><td>听内核 team 的 netlink，写 APPL_DB <code>LAG_TABLE</code> / <code>LAG_MEMBER_TABLE</code> 和 STATE_DB，orchagent 据此建 SAI LAG</td></tr>
+      <tr><td>teamdctl</td><td>libteam</td><td>连 teamd 的 Unix 套接字。teammgrd 加成员、teamsyncd 探活、tlm_teamd 抠统计、实验里 <code>state view</code></td></tr>
+      <tr><td>tlm_teamd</td><td>sonic-swss <code>tlm_teamd/</code></td><td>用 teamdctl 把 LACP 统计灌进 STATE_DB，给 <code>show</code> 用</td></tr>
+    </table>
+    <p class="warn">不在这个容器里：CLI、CONFIG_DB 服务、orchagent、syncd。成员 enabled/disabled 由 <strong>teamd 容器的 teamsyncd</strong> 写 Redis；芯片 LAG 由 swss 容器的 orchagent + syncd 容器的 syncd 做。</p>
+  </section>
+
+  <section>
+    <h2>4. SWSS 在系统里的位置</h2>
+    <div class="fig">
+      <svg viewBox="0 0 1040 470" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#1f6feb"/></marker>
+        </defs>
+        <rect x="20" y="16" width="220" height="56" rx="10" fill="#e8f1fe" stroke="#1f6feb"/>
+        <text x="130" y="40" text-anchor="middle" font-size="14" font-weight="700" fill="#0b2545" font-family="Microsoft YaHei">CLI / YANG</text>
+        <text x="130" y="58" text-anchor="middle" font-size="11" fill="#5c6b7a" font-family="Microsoft YaHei">sonic-utilities</text>
+        <line x1="240" y1="44" x2="288" y2="44" stroke="#1f6feb" stroke-width="2" marker-end="url(#a)"/>
+
+        <rect x="290" y="16" width="250" height="56" rx="10" fill="#e8f1fe" stroke="#1f6feb"/>
+        <text x="415" y="40" text-anchor="middle" font-size="14" font-weight="700" fill="#0b2545" font-family="Microsoft YaHei">CONFIG_DB 库 4</text>
+        <text x="415" y="58" text-anchor="middle" font-size="11" fill="#5c6b7a" font-family="Microsoft YaHei">database 容器</text>
+        <line x1="415" y1="72" x2="415" y2="108" stroke="#1f6feb" stroke-width="2" marker-end="url(#a)"/>
+        <line x1="415" y1="90" x2="160" y2="90" stroke="#1f6feb" stroke-width="2"/>
+        <line x1="160" y1="90" x2="160" y2="108" stroke="#1f6feb" stroke-width="2" marker-end="url(#a)"/>
+        <line x1="415" y1="90" x2="720" y2="90" stroke="#1f6feb" stroke-width="2"/>
+        <line x1="720" y1="90" x2="720" y2="108" stroke="#1f6feb" stroke-width="2" marker-end="url(#a)"/>
+
+        <rect x="20" y="112" width="280" height="196" rx="12" fill="#fff6e6" stroke="#a15c07"/>
+        <text x="160" y="138" text-anchor="middle" font-size="14" font-weight="700" fill="#a15c07" font-family="Microsoft YaHei">teamd 容器</text>
+        <text x="160" y="156" text-anchor="middle" font-size="11" fill="#5c6b7a" font-family="Microsoft YaHei">docker-teamd</text>
+        <rect x="40" y="170" width="240" height="36" rx="8" fill="#e7f6f2" stroke="#0e7c66"/>
+        <text x="160" y="193" text-anchor="middle" font-size="12" font-weight="700" fill="#0b2545" font-family="Microsoft YaHei">teammgrd（源码在 swss）</text>
+        <rect x="40" y="214" width="240" height="36" rx="8" fill="#fff" stroke="#a15c07"/>
+        <text x="160" y="237" text-anchor="middle" font-size="12" font-weight="700" fill="#0b2545" font-family="Microsoft YaHei">teamd × N（libteam，LACP）</text>
+        <rect x="40" y="258" width="240" height="36" rx="8" fill="#e7f6f2" stroke="#0e7c66"/>
+        <text x="160" y="281" text-anchor="middle" font-size="12" font-weight="700" fill="#0b2545" font-family="Microsoft YaHei">teamsyncd + tlm_teamd</text>
+
+        <rect x="330" y="112" width="690" height="196" rx="12" fill="#f8fafc" stroke="#0e7c66"/>
+        <text x="400" y="138" font-size="14" font-weight="700" fill="#0e7c66" font-family="Microsoft YaHei">swss 容器</text>
+        <text x="400" y="156" font-size="11" fill="#5c6b7a" font-family="Microsoft YaHei">docker-orchagent　sonic-swss 编出来的多数进程在这里</text>
+        <rect x="350" y="170" width="200" height="118" rx="8" fill="#e7f6f2" stroke="#0e7c66"/>
+        <text x="450" y="218" text-anchor="middle" font-size="13" font-weight="700" fill="#0b2545" font-family="Microsoft YaHei">portsyncd 等</text>
+        <text x="450" y="238" text-anchor="middle" font-size="11" fill="#5c6b7a" font-family="Microsoft YaHei">网卡 netlink → APPL</text>
+        <rect x="570" y="170" width="200" height="118" rx="8" fill="#e7f6f2" stroke="#0e7c66"/>
+        <text x="670" y="218" text-anchor="middle" font-size="13" font-weight="700" fill="#0b2545" font-family="Microsoft YaHei">orchagent</text>
+        <text x="670" y="238" text-anchor="middle" font-size="11" fill="#5c6b7a" font-family="Microsoft YaHei">PortsOrch 调 SAI</text>
+        <rect x="790" y="170" width="210" height="118" rx="8" fill="#e8f1fe" stroke="#1f6feb"/>
+        <text x="895" y="210" text-anchor="middle" font-size="13" font-weight="700" fill="#0b2545" font-family="Microsoft YaHei">其它 *mgrd / *syncd</text>
+        <text x="895" y="230" text-anchor="middle" font-size="11" fill="#5c6b7a" font-family="Microsoft YaHei">port / vlan / fpm / neigh…</text>
+        <text x="895" y="250" text-anchor="middle" font-size="11" fill="#5c6b7a" font-family="Microsoft YaHei">APPL 库 0　STATE 库 6</text>
+
+        <line x1="160" y1="308" x2="160" y2="348" stroke="#1f6feb" stroke-width="2" marker-end="url(#a)"/>
+        <line x1="670" y1="308" x2="670" y2="348" stroke="#1f6feb" stroke-width="2" marker-end="url(#a)"/>
+
+        <rect x="20" y="352" width="280" height="58" rx="10" fill="#fff" stroke="#a15c07"/>
+        <text x="160" y="376" text-anchor="middle" font-size="13" font-weight="700" fill="#0b2545" font-family="Microsoft YaHei">Linux 内核 team 设备</text>
+        <text x="160" y="394" text-anchor="middle" font-size="11" fill="#5c6b7a" font-family="Microsoft YaHei">不在任何用户态仓库里</text>
+        <rect x="330" y="352" width="690" height="58" rx="10" fill="#fff6e6" stroke="#a15c07"/>
+        <text x="675" y="376" text-anchor="middle" font-size="13" font-weight="700" fill="#0b2545" font-family="Microsoft YaHei">ASIC_DB → syncd 容器 → Switch</text>
+        <text x="675" y="394" text-anchor="middle" font-size="11" fill="#5c6b7a" font-family="Microsoft YaHei">sonic-sairedis，不是 swss，也不是 teamd</text>
+      </svg>
+    </div>
+    <figcaption>LAG 同时经过两个容器：teamd 容器跑协议并把内核状态写进 APPL_DB，swss 容器的 orchagent 把它编成 SAI。中间靠 Redis，不是进程直连。</figcaption>
+  </section>
+
+  <section>
+    <h2>5. 仓库目录和编出的进程</h2>
+    <p>顶层 <code>Makefile.am</code> 的 SUBDIRS：fpmsyncd、neighsyncd、portsyncd、mclagsyncd、natsyncd、fdbsyncd、orchagent、swssconfig、cfgmgr、tests、gearsyncd；有 libteam 时再加 teamsyncd、tlm_teamd。</p>
+
+    <h3>cfgmgr — 读 CONFIG_DB，改本机网络</h3>
+    <table>
+      <tr><th>进程</th><th>典型容器</th><th>管什么</th></tr>
+      <tr><td><span class="tag tag-lag">LAG</span> teammgrd</td><td>teamd</td><td>起/停 teamd，teamdctl 加成员，算 lacp_key</td></tr>
+      <tr><td>portmgrd</td><td>swss</td><td>端口 admin / mtu / 速度</td></tr>
+      <tr><td>intfmgrd</td><td>swss</td><td>三层接口、IP</td></tr>
+      <tr><td>vlanmgrd</td><td>swss</td><td>VLAN、Linux bridge</td></tr>
+      <tr><td>vrfmgrd</td><td>swss</td><td>VRF</td></tr>
+      <tr><td>nbrmgrd</td><td>swss</td><td>邻居</td></tr>
+      <tr><td>buffermgrd</td><td>swss</td><td>buffer 配置</td></tr>
+      <tr><td>vxlanmgrd / tunnelmgrd / natmgrd / sflowmgrd / coppmgrd / macsecmgrd / fabricmgrd / stpmgrd</td><td>swss</td><td>对应功能的 CONFIG → 内核或 APPL_DB</td></tr>
+    </table>
+
+    <h3>*syncd — 看内核或邻居协议，写 APPL_DB / STATE_DB</h3>
+    <table>
+      <tr><th>进程</th><th>典型容器</th><th>管什么</th></tr>
+      <tr><td>portsyncd</td><td>swss</td><td>网卡 netlink → 端口状态</td></tr>
+      <tr><td><span class="tag tag-lag">LAG</span> teamsyncd</td><td>teamd</td><td>team 设备 netlink → LAG_TABLE / LAG_MEMBER_TABLE</td></tr>
+      <tr><td>neighsyncd</td><td>swss</td><td>邻居表</td></tr>
+      <tr><td>fdbsyncd</td><td>swss</td><td>FDB</td></tr>
+      <tr><td>fpmsyncd</td><td>swss</td><td>从 FRR FPM 收路由，写 APPL_DB ROUTE_TABLE</td></tr>
+      <tr><td>natsyncd</td><td>swss</td><td>NAT 连接跟踪一类</td></tr>
+      <tr><td>mclagsyncd</td><td>swss</td><td>MCLAG，不是单机箱 PortChannel</td></tr>
+      <tr><td>gearsyncd</td><td>swss</td><td>gearbox</td></tr>
+      <tr><td><span class="tag tag-lag">LAG</span> tlm_teamd</td><td>teamd</td><td>用 teamdctl 把 LACP 统计灌进 STATE_DB</td></tr>
+    </table>
+    <p class="warn">这些 *syncd 和 syncd 容器不是一回事。syncd 容器里的进程叫 syncd，源码在 sonic-sairedis，负责芯片。</p>
+
+    <h3>orchagent — 一个进程，里面很多 Orch</h3>
+    <p>二进制只有 <code>orchagent</code>（另有 routeresync、orchagent_restart_check）。LAG 没有单独进程，由 <code>PortsOrch</code> 处理 <code>create_lag</code>。</p>
+    <p>启动时在 <code>orchagent/orchdaemon.cpp</code> 里 new 出来。每个 Orch 订阅 APPL_DB / CONFIG_DB 的几张表，再调对应 SAI API。LAG 只看 PortsOrch。</p>
+    <table>
+      <tr><th>分组</th><th>Orch</th><th>管什么</th></tr>
+      <tr><td>交换芯片与端口</td><td>SwitchOrch、PortsOrch、FabricPortsOrch</td><td>交换机对象、口、LAG、VLAN 口</td></tr>
+      <tr><td>L2</td><td>FdbOrch、StpOrch、MlagOrch</td><td>FDB、生成树、跨机箱 MCLAG</td></tr>
+      <tr><td>L3</td><td>IntfsOrch、NeighOrch、RouteOrch、NhgOrch、VRFOrch、Srv6Orch</td><td>接口、邻居、路由、下一跳组</td></tr>
+      <tr><td>策略</td><td>AclOrch、CoppOrch、QosOrch、BufferOrch、MirrorOrch</td><td>ACL、控制面限速、QoS、buffer</td></tr>
+      <tr><td>隧道与叠加</td><td>Vxlan*、TunnelDecapOrch、NatOrch、MacsecOrch</td><td>VXLAN、decap、NAT、MACsec</td></tr>
+      <tr><td>平台与其它</td><td>MuxOrch、SflowOrch、FlexCounterOrch、P4Orch</td><td>dual-tor、采样、计数器、P4</td></tr>
+    </table>
+    <p>另有 <code>swssconfig/</code>：<code>swssconfig</code>、<code>swssplayer</code>，把 JSON 灌进 APPL_DB 或回放，给测试和启动用。</p>
+  </section>
+
+  <section>
+    <h2>6. Redis 库号（SWSS 天天在用）</h2>
+    <table>
+      <tr><th>库</th><th>名字</th><th>SWSS 怎么用</th></tr>
+      <tr><td>0</td><td>APPL_DB</td><td>*syncd 写入，orchagent 读取。键用冒号，如 LAG_TABLE:PortChannel0001</td></tr>
+      <tr><td>1</td><td>ASIC_DB</td><td>orchagent 经 libsairedis 写入；swss 自己不跑 syncd</td></tr>
+      <tr><td>2</td><td>COUNTERS_DB</td><td>计数器</td></tr>
+      <tr><td>4</td><td>CONFIG_DB</td><td>*mgrd 订阅。键用竖线</td></tr>
+      <tr><td>6</td><td>STATE_DB</td><td>运行状态，teamsyncd 写 LAG_TABLE|名字</td></tr>
+    </table>
+  </section>
+
+  <section>
+    <h2>7. LAG 在 SWSS 里走哪几个进程</h2>
+    <pre>config portchannel
+  → CONFIG_DB PORTCHANNEL / PORTCHANNEL_MEMBER
+  → teammgrd（teamd 容器）起 teamd、teamdctl port add
+  → teamd（libteam，不是 swss）跑 LACP
+  → teamsyncd（teamd 容器）写 APPL_DB / STATE_DB
+  → orchagent PortsOrch 调 sai_lag_api
+  → ASIC_DB
+  → syncd（syncd 容器，不是 swss）通知交换机</pre>
+    <p>本地文件：</p>
+    <table>
+      <tr><th>进程</th><th>Windows 路径</th></tr>
+      <tr><td>teammgrd</td><td><code>D:\AI_Proj\Sonic\src\sonic-swss\cfgmgr\teammgrd.cpp</code>、<code>teammgr.cpp</code></td></tr>
+      <tr><td>teamsyncd</td><td><code>D:\AI_Proj\Sonic\src\sonic-swss\teamsyncd\teamsync.cpp</code></td></tr>
+      <tr><td>PortsOrch</td><td><code>D:\AI_Proj\Sonic\src\sonic-swss\orchagent\portsorch.cpp</code></td></tr>
+      <tr><td>orch 启动</td><td><code>D:\AI_Proj\Sonic\src\sonic-swss\orchagent\orchdaemon.cpp</code></td></tr>
+      <tr><td>测试</td><td><code>D:\AI_Proj\Sonic\src\sonic-swss\tests\test_portchannel.py</code></td></tr>
+    </table>
+  </section>
+
+  <section>
+    <h2>8. 这个仓库没有什么</h2>
+    <ul>
+      <li>CLI：在 sonic-utilities</li>
+      <li>YANG：在 sonic-buildimage / 本仓库抽出的 <code>src/yang</code></li>
+      <li>Redis 服务：database 容器</li>
+      <li>libswsscommon：sonic-swss-common，未克隆</li>
+      <li>LACP 状态机：libteam / teamd</li>
+      <li>把 SAI 下到芯片：sonic-sairedis 的 syncd</li>
+    </ul>
+    <p>单独编 sonic-swss 还要 SAI 头文件、libsairedis、libswsscommon、libteam。本机实验 A 不编 swss；实验 B 用 docker-sonic-vs 里已经编好的进程。</p>
+  </section>
+</main>
+</body>
+</html>

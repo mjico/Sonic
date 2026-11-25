@@ -1,0 +1,429 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<?xml-stylesheet type="text/css" href="lag-lab.css"?>
+<guide lang="zh-CN">
+  <banner>
+    <name>SONiC LAG / LACP 实验手册</name>
+    <lead>Windows 和 WSL 的路径、命令已经拆开。只在标签标明的系统里敲。浏览器打开本文件即可阅读。Markdown 原文仍在 lag-lab.md。需求与进展见 project-status.html。</lead>
+  </banner>
+
+  <intro>
+    <h>两套实验不要同时跑</h>
+    <row><k>A 本机 teamd</k>有 teamd、teamdctl、LACP、流量计数。没有 CLI、CONFIG_DB、teammgrd、teamsyncd、orchagent。</row>
+    <row><k>B docker-sonic-vs</k>上面全部，外加 Redis 和虚拟 SAI。没有真实芯片。</row>
+    <warn>两套都占用名字 sw。做 B 之前先停掉 A。</warn>
+  </intro>
+
+  <pathmap>
+    <h>怎么区分两个系统</h>
+    <p>这台电脑上有两个互不相同的系统。路径长得像，其实不是同一个文件。</p>
+    <row><k>提示符</k><path os="windows">PS D:\AI_Proj\Sonic&gt;</path>　　<path os="wsl">root@Henry:~#</path></row>
+    <row><k>盘符 / 根</k><path os="windows">D:\  C:\</path>　　<path os="wsl">/  /root  /opt</path></row>
+    <row><k>这份仓库（同一目录）</k><path os="windows">D:\AI_Proj\Sonic</path>　　<path os="wsl">/mnt/d/AI_Proj/Sonic</path></row>
+    <row><k>改 teamd 并编译</k>不要用 Windows 那份。用 <path os="wsl">/root/src/libteam</path></row>
+    <row><k>Cursor 阅读源码</k><path os="windows">D:\AI_Proj\Sonic\src\...</path></row>
+    <row><k>Ubuntu 自带 teamd</k><path os="wsl">/usr/bin/teamd</path>（1.31）</row>
+    <row><k>自编译 teamd</k><path os="wsl">/opt/libteam-dev/bin/teamd</path>（现在 1.32）</row>
+    <warn>不要把 D:\ 贴进 WSL，也不要把 /root/ 贴进 PowerShell。</warn>
+    <p>从 Windows 进 WSL 只敲一次，之后一直停在 Ubuntu，直到输入 exit。</p>
+    <cmd os="windows"><![CDATA[wsl.exe -d Ubuntu-24.04 -u root]]></cmd>
+  </pathmap>
+
+  <env>
+    <h>当前环境 2026-11-20</h>
+    <row><k>Ubuntu 安装位置</k> Windows　<path os="windows">C:\WSL\Ubuntu-24.04</path></row>
+    <row><k>自定义内核</k> Windows　<path os="windows">C:\Users\mjico\wsl-kernel\bzImage-team</path></row>
+    <row><k>WSL 内核配置</k> Windows　<path os="windows">C:\Users\mjico\.wslconfig</path></row>
+    <row><k>仓库</k> 同一份　<path os="windows">D:\AI_Proj\Sonic</path> = <path os="wsl">/mnt/d/AI_Proj/Sonic</path></row>
+    <row><k>VS 压缩包</k> WSL　<path os="wsl">/var/tmp/sonic/docker-sonic-vs.gz</path></row>
+    <row><k>VS 镜像</k> WSL Docker　docker-sonic-vs:latest</row>
+  </env>
+
+  <section id="s8">
+    <h>8. 最短流程：改版本号 → 编译 → 换二进制</h>
+    <p>全部在 WSL 里做。Windows 上没有 teamd。第一次若还没有 /root/src/libteam，先做第 8.1 节再回到这里。</p>
+    <p>teamd --version 打印的是 configure.ac 里 AC_INIT 的第二个参数。只改 .c 再 make，版本号不会变。</p>
+
+    <step>
+      <n>1</n><title>停掉正在跑的 teamd</title>
+      <cmd os="wsl"><![CDATA[killall teamd 2>/dev/null || true]]></cmd>
+    </step>
+
+    <step>
+      <n>2</n><title>改版本号</title>
+      <p>编辑 WSL 文件 <path os="wsl">/root/src/libteam/configure.ac</path> 第 4 行，把 1.32 改成 1.32.1-lab：</p>
+      <expect>AC_INIT([libteam], [1.32.1-lab], [jiri@resnulli.us])</expect>
+      <cmd os="wsl"><![CDATA[sed -i 's/AC_INIT(\[libteam\], \[1.32\]/AC_INIT([libteam], [1.32.1-lab]/' /root/src/libteam/configure.ac
+grep AC_INIT /root/src/libteam/configure.ac | head -n 1]]></cmd>
+    </step>
+
+    <step>
+      <n>3</n><title>configure + 编译 + 装到 /opt（不覆盖 /usr）</title>
+      <cmd os="wsl"><![CDATA[cd /root/src/libteam
+./configure --prefix=/opt/libteam-dev --disable-silent-rules
+make -j$(nproc)
+make install]]></cmd>
+    </step>
+
+    <step>
+      <n>4</n><title>当前 shell 换成自己编的 teamd</title>
+      <cmd os="wsl"><![CDATA[export PATH=/opt/libteam-dev/bin:$PATH
+export LD_LIBRARY_PATH=/opt/libteam-dev/lib:$LD_LIBRARY_PATH
+hash -r
+which teamd
+teamd --version]]></cmd>
+      <expect>/opt/libteam-dev/bin/teamd
+teamd 1.32.1-lab</expect>
+      <warn>LD_LIBRARY_PATH 必须带上，否则会链到系统的 libteam.so.5。</warn>
+    </step>
+
+    <step>
+      <n>5</n><title>用新二进制跑实验 A</title>
+      <cmd os="wsl"><![CDATA[bash /root/lacp-lab.sh]]></cmd>
+      <expect>LACP_SELECTED</expect>
+    </step>
+
+    <step>
+      <n>6</n><title>换回 Ubuntu 1.31</title>
+      <cmd os="wsl"><![CDATA[killall teamd 2>/dev/null || true
+unset LD_LIBRARY_PATH
+export PATH=/usr/bin:/bin
+hash -r
+which teamd
+teamd --version]]></cmd>
+      <expect>/usr/bin/teamd
+teamd 1.31</expect>
+    </step>
+
+    <note>以后只改 .c（例如 teamd/teamd_runner_lacp.c），不用动版本号：cd /root/src/libteam &amp;&amp; make -j$(nproc) &amp;&amp; make install，再做第 4、5 步。只有改了 configure.ac 里的版本，才需要再跑 ./configure。</note>
+  </section>
+
+  <section id="s8-1">
+    <h>8.1 第一次完整编译</h>
+    <p>脚本在 Windows 仓库，拷到 WSL 再执行。</p>
+    <row><k>Windows</k><path os="windows">D:\AI_Proj\Sonic\scripts\build-teamd.sh</path></row>
+    <row><k>WSL 同一文件</k><path os="wsl">/mnt/d/AI_Proj/Sonic/scripts/build-teamd.sh</path></row>
+    <cmd os="wsl"><![CDATA[tr -d '\r' < /mnt/d/AI_Proj/Sonic/scripts/build-teamd.sh > /tmp/build-teamd.sh
+bash /tmp/build-teamd.sh]]></cmd>
+    <p>脚本会安装依赖，把 Windows 盘上的 libteam 拷到 /root/src/libteam 并去掉 CRLF，然后 autogen、configure、make、install 到 /opt/libteam-dev。</p>
+    <expect>==== BUILD_OK sonic-lab-YYYYMMDD ====
+system:  teamd 1.31
+private: /opt/libteam-dev/bin/teamd
+teamd 1.32</expect>
+  </section>
+
+  <section id="s8-2">
+    <h>8.2 在 Cursor 里改、在 WSL 里编</h>
+    <p>Cursor 打开的是 <path os="windows">D:\AI_Proj\Sonic\src\libteam</path>。那份和 <path os="wsl">/root/src/libteam</path> 不是自动同步的。</p>
+    <cmd os="wsl"><![CDATA[killall teamd 2>/dev/null || true
+rm -rf /root/src/libteam
+mkdir -p /root/src/libteam
+tar -C /mnt/d/AI_Proj/Sonic/src/libteam --exclude .git -cf - . | tar -C /root/src/libteam -xf -
+find /root/src/libteam -type f \( -name '*.c' -o -name '*.h' -o -name '*.am' -o -name '*.ac' \) -exec sed -i 's/\r$//' {} +
+cd /root/src/libteam
+./configure --prefix=/opt/libteam-dev --disable-silent-rules
+make -j$(nproc)
+make install]]></cmd>
+    <note>日常改版本、改 .c，直接改 /root/src/libteam 更省事。</note>
+  </section>
+
+  <section id="s8-3">
+    <h>8.3 自己写一个调 libteam 的小程序</h>
+    <row><k>Windows 例子</k><path os="windows">D:\AI_Proj\Sonic\src\libteam\examples\team_monitor.c</path></row>
+    <row><k>WSL 编译这份</k><path os="wsl">/root/src/libteam/examples/team_monitor.c</path></row>
+    <cmd os="wsl"><![CDATA[gcc -o /tmp/team_monitor /root/src/libteam/examples/team_monitor.c \
+  -I/opt/libteam-dev/include \
+  -L/opt/libteam-dev/lib -lteam
+LD_LIBRARY_PATH=/opt/libteam-dev/lib /tmp/team_monitor PortChannel0001]]></cmd>
+    <p>先把实验 A 的 PortChannel0001 拉起来再跑。</p>
+  </section>
+
+  <section id="s8-4">
+    <h>8.4 实验 B 里换 teamd</h>
+    <warn>docker-sonic-vs 容器里的 teamd 是镜像自带的，和宿主机 /opt/libteam-dev 不是同一份。改 teamd 协议逻辑，先在实验 A + 第 8 节上做。</warn>
+  </section>
+
+  <section id="s1">
+    <h>1. 装 WSL Ubuntu（只需一次）</h>
+    <cmd os="windows"><![CDATA[New-Item -ItemType Directory -Force -Path C:\WSL\Ubuntu-24.04
+wsl.exe --install --from-file "C:\Users\mjico\Downloads\ubuntu-24.04.5-wsl-amd64.wsl" --name Ubuntu-24.04 --location C:\WSL\Ubuntu-24.04 --no-launch
+wsl.exe -d Ubuntu-24.04]]></cmd>
+    <note>wsl --install 在线下载 Ubuntu 会失败（WININET_E_INVALID_SERVER_RESPONSE），用本地 .wsl 文件安装。</note>
+    <p>第一次进入后已经在 WSL 里。打开 systemd：</p>
+    <cmd os="wsl"><![CDATA[tee /etc/wsl.conf >/dev/null <<'EOF'
+[boot]
+systemd=true
+EOF
+exit]]></cmd>
+    <p>exit 之后回到 PowerShell：</p>
+    <cmd os="windows"><![CDATA[wsl.exe --terminate Ubuntu-24.04
+wsl.exe -d Ubuntu-24.04 -u root]]></cmd>
+    <cmd os="wsl"><![CDATA[ps -p 1 -o comm=]]></cmd>
+    <expect>systemd</expect>
+  </section>
+
+  <section id="s2">
+    <h>2. 换带 team 驱动的内核（只需一次）</h>
+    <p>默认 WSL 内核没有 CONFIG_NET_TEAM。LACP 状态机在用户态 teamd 里，内核侧是 loadbalance，没有 CONFIG_NET_TEAM_MODE_LACP。</p>
+    <row><k>已编好的内核</k> Windows　<path os="windows">C:\Users\mjico\wsl-kernel\bzImage-team</path></row>
+    <row><k>告诉 WSL 用它</k> Windows　<path os="windows">C:\Users\mjico\.wslconfig</path></row>
+    <expect>[wsl2]
+kernel=C:\\Users\\mjico\\wsl-kernel\\bzImage-team</expect>
+    <cmd os="windows"><![CDATA[wsl.exe --shutdown
+wsl.exe -d Ubuntu-24.04 -u root]]></cmd>
+    <cmd os="wsl"><![CDATA[uname -r
+gzip -dc /proc/config.gz | grep NET_TEAM
+ip link add name tprobe type team && ip link del tprobe && echo TEAM_OK]]></cmd>
+    <expect>CONFIG_NET_TEAM=y
+TEAM_OK</expect>
+    <p>uname -r 末尾有 + 是本地编译标记。内核文件丢了时在 WSL 重编（约 40 分钟，-j4）。编完的 bzImage 装回 Windows 目录，所以写到 /mnt/c/Users/mjico/wsl-kernel/（WSL 眼里的 C:\Users\mjico\wsl-kernel）：</p>
+    <cmd os="wsl"><![CDATA[apt-get update
+DEBIAN_FRONTEND=noninteractive apt-get install -y \
+  build-essential flex bison dwarves libssl-dev libelf-dev bc rsync
+git clone --depth 1 --branch linux-msft-wsl-6.18.58.1 \
+  https://github.com/microsoft/WSL2-Linux-Kernel.git /root/WSL2-Linux-Kernel
+cd /root/WSL2-Linux-Kernel
+CFG=Microsoft/config-wsl
+./scripts/config --file "$CFG" --enable CONFIG_NET_TEAM
+./scripts/config --file "$CFG" --enable CONFIG_NET_TEAM_MODE_BROADCAST
+./scripts/config --file "$CFG" --enable CONFIG_NET_TEAM_MODE_ROUNDROBIN
+./scripts/config --file "$CFG" --enable CONFIG_NET_TEAM_MODE_RANDOM
+./scripts/config --file "$CFG" --enable CONFIG_NET_TEAM_MODE_ACTIVEBACKUP
+./scripts/config --file "$CFG" --enable CONFIG_NET_TEAM_MODE_LOADBALANCE
+make olddefconfig KCONFIG_CONFIG="$CFG"
+make -j4 KCONFIG_CONFIG="$CFG"
+install -D -m 644 arch/x86/boot/bzImage /mnt/c/Users/mjico/wsl-kernel/bzImage-team
+make KCONFIG_CONFIG="$CFG" modules_install]]></cmd>
+    <p>然后改 Windows 的 .wslconfig，再在 PowerShell 里 wsl.exe --shutdown。</p>
+  </section>
+
+  <section id="s3">
+    <h>3. 装 teamd 和 Docker（只需一次）</h>
+    <cmd os="wsl"><![CDATA[DEBIAN_FRONTEND=noninteractive apt-get install -y libteam-utils iproute2 docker.io python3 tcpdump]]></cmd>
+    <p>Docker 的 iptables 扩展和这颗内核不一致，关掉 iptables 才能启动。容器能跑，端口映射不能用。VS 用共享网络命名空间，不依赖端口映射。</p>
+    <cmd os="wsl"><![CDATA[mkdir -p /etc/docker
+cat > /etc/docker/daemon.json <<'EOF'
+{
+  "iptables": false,
+  "ip6tables": false
+}
+EOF
+systemctl reset-failed docker
+systemctl enable --now docker
+systemctl is-active docker]]></cmd>
+    <expect>active</expect>
+    <note>teamd 在 root 下启动会打印 This program is not intended to be run as root. 这是警告，进程继续跑。</note>
+  </section>
+
+  <section id="s4">
+    <h>4. 实验 A：两个 teamd 对打 LACP</h>
+    <p>只验证协议和计数。全部在 WSL 里做。没有 CONFIG_DB、teammgrd、teamsyncd、orchagent。</p>
+    <cmd os="wsl"><![CDATA[docker rm -f vs sw 2>/dev/null || true]]></cmd>
+
+    <h>4.1 清空</h>
+    <cmd os="wsl"><![CDATA[killall teamd 2>/dev/null || true
+sleep 0.2
+ip netns del sw 2>/dev/null || true
+ip netns del peer 2>/dev/null || true
+ip link del sw-eth0 2>/dev/null || true
+ip link del sw-eth1 2>/dev/null || true
+ip link del peer-eth0 2>/dev/null || true
+ip link del peer-eth1 2>/dev/null || true
+ip netns list
+ps -ef | grep teamd | grep -v grep]]></cmd>
+
+    <h>4.2 写配置文件</h>
+    <p>文件写在 WSL 的 /root，不是 D:\。</p>
+    <cmd os="wsl"><![CDATA[cat > /root/pc-sw.json <<'EOF'
+{
+  "device": "PortChannel0001",
+  "runner": {
+    "name": "lacp",
+    "active": true,
+    "fast_rate": true,
+    "min_ports": 1
+  }
+}
+EOF
+
+cat > /root/pc-peer.json <<'EOF'
+{
+  "device": "pc0",
+  "runner": {
+    "name": "lacp",
+    "active": true,
+    "fast_rate": true,
+    "min_ports": 1
+  }
+}
+EOF]]></cmd>
+
+    <h>4.3 建拓扑并启动</h>
+    <p>成员口必须先 admin down，再 port add。team 设备必须先 up，teamd 才会发 LACPDU。</p>
+    <cmd os="wsl"><![CDATA[ip netns add sw
+ip netns add peer
+ip link add sw-eth0 type veth peer name peer-eth0
+ip link add sw-eth1 type veth peer name peer-eth1
+ip link set sw-eth0 netns sw
+ip link set sw-eth1 netns sw
+ip link set peer-eth0 netns peer
+ip link set peer-eth1 netns peer
+ip netns exec sw ip link set sw-eth0 down
+ip netns exec sw ip link set sw-eth1 down
+ip netns exec peer ip link set peer-eth0 down
+ip netns exec peer ip link set peer-eth1 down
+ip netns exec sw teamd -d -t PortChannel0001 -f /root/pc-sw.json
+ip netns exec peer teamd -d -t pc0 -f /root/pc-peer.json
+ip netns exec sw ip link set PortChannel0001 up
+ip netns exec peer ip link set pc0 up
+ip netns exec sw teamd -e -t PortChannel0001 && echo sw_ok
+ip netns exec peer teamd -e -t pc0 && echo peer_ok]]></cmd>
+    <cmd os="wsl"><![CDATA[ip netns exec sw teamdctl PortChannel0001 port config update sw-eth0 '{"lacp_key":1001,"link_watch":{"name":"ethtool"}}'
+ip netns exec sw teamdctl PortChannel0001 port add sw-eth0
+ip netns exec sw teamdctl PortChannel0001 port config update sw-eth1 '{"lacp_key":1001,"link_watch":{"name":"ethtool"}}'
+ip netns exec sw teamdctl PortChannel0001 port add sw-eth1
+ip netns exec peer teamdctl pc0 port config update peer-eth0 '{"lacp_key":1,"link_watch":{"name":"ethtool"}}'
+ip netns exec peer teamdctl pc0 port add peer-eth0
+ip netns exec peer teamdctl pc0 port config update peer-eth1 '{"lacp_key":1,"link_watch":{"name":"ethtool"}}'
+ip netns exec peer teamdctl pc0 port add peer-eth1]]></cmd>
+    <p>1001 是实验手工指定的 key。SONiC lacp_key=auto：PortChannel0001 → 10001，PortChannel10 → 110，PortChannel010 → 1010。</p>
+    <row><k>Windows 脚本</k><path os="windows">D:\AI_Proj\Sonic\scripts\lacp-lab.sh</path></row>
+    <row><k>WSL 执行这份</k><path os="wsl">/root/lacp-lab.sh</path></row>
+    <cmd os="wsl"><![CDATA[tr -d '\r' < /mnt/d/AI_Proj/Sonic/scripts/lacp-lab.sh > /root/lacp-lab.sh
+bash /root/lacp-lab.sh]]></cmd>
+
+    <h>4.4 看协商</h>
+    <cmd os="wsl"><![CDATA[ip netns exec sw teamdctl PortChannel0001 state view
+ip netns exec peer teamdctl pc0 state view]]></cmd>
+    <expect>selected: yes
+state: current
+fast rate: yes</expect>
+    <topo><![CDATA[netns sw                              netns peer
+PortChannel0001                       pc0
+  sw-eth0  ======== veth ========  peer-eth0
+  sw-eth1  ======== veth ========  peer-eth1
+  LACP key 1001                     LACP key 1]]></topo>
+
+    <h>4.5 发流量并看计数</h>
+    <p>地址配在 team 设备上，不要配在成员口上。</p>
+    <cmd os="wsl"><![CDATA[ip netns exec sw ip addr replace 10.0.0.1/24 dev PortChannel0001
+ip netns exec peer ip addr replace 10.0.0.2/24 dev pc0
+ip netns exec sw ping -c 3 -W 1 10.0.0.2]]></cmd>
+    <cmd os="wsl"><![CDATA[showcnt() {
+  for item in sw:PortChannel0001 sw:sw-eth0 sw:sw-eth1 peer:pc0 peer:peer-eth0 peer:peer-eth1; do
+    ns=${item%%:*}
+    ifn=${item#*:}
+    tx=$(ip netns exec "$ns" cat /sys/class/net/"$ifn"/statistics/tx_packets)
+    rx=$(ip netns exec "$ns" cat /sys/class/net/"$ifn"/statistics/rx_packets)
+    tb=$(ip netns exec "$ns" cat /sys/class/net/"$ifn"/statistics/tx_bytes)
+    rb=$(ip netns exec "$ns" cat /sys/class/net/"$ifn"/statistics/rx_bytes)
+    printf '%-6s %-18s tx_pkts=%-8s rx_pkts=%-8s tx_bytes=%-10s rx_bytes=%s\n' \
+      "$ns" "$ifn" "$tx" "$rx" "$tb" "$rb"
+  done
+}
+showcnt
+ip netns exec sw python3 -c 'import socket
+for i in range(400):
+    s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.sendto(b"x"*200, ("10.0.0.2", 10000+(i%32)))
+    s.close()'
+showcnt]]></cmd>
+    <p>一条 ping 通常只走一个成员口。400 个不同 UDP 端口会让两个成员口的计数都涨。</p>
+
+    <h>4.6 / 4.7 teamdctl 与拆掉</h>
+    <cmd os="wsl"><![CDATA[ip netns exec sw teamdctl PortChannel0001 state dump
+ip netns exec sw ip link set sw-eth0 down
+ip netns exec sw teamdctl PortChannel0001 port remove sw-eth0
+ip netns exec sw teamdctl PortChannel0001 port config update sw-eth0 '{"lacp_key":1001,"link_watch":{"name":"ethtool"}}'
+ip netns exec sw teamdctl PortChannel0001 port add sw-eth0]]></cmd>
+    <cmd os="wsl"><![CDATA[killall teamd 2>/dev/null || true
+ip netns del sw 2>/dev/null || true
+ip netns del peer 2>/dev/null || true]]></cmd>
+  </section>
+
+  <section id="s5">
+    <h>5. 下载并载入 docker-sonic-vs（只需一次）</h>
+    <warn>在 WSL 里下载。不要在 PowerShell 里直接写这条 URL，&amp; 会被拆开。</warn>
+    <row><k>压缩包</k> WSL　<path os="wsl">/var/tmp/sonic/docker-sonic-vs.gz</path>　约 224 MB</row>
+    <cmd os="wsl"><![CDATA[mkdir -p /var/tmp/sonic
+cat > /root/download-sonic-vs.sh <<'EOF'
+#!/bin/bash
+set -euo pipefail
+URL='https://sonic-build.azurewebsites.net/api/sonic/artifacts?branchName=master&platform=vs&target=target/docker-sonic-vs.gz'
+curl --http1.1 -L --fail --retry 5 --retry-all-errors --retry-delay 5 \
+  -o /var/tmp/sonic/docker-sonic-vs.gz "$URL"
+ls -lh /var/tmp/sonic/docker-sonic-vs.gz
+EOF
+bash /root/download-sonic-vs.sh
+docker load -i /var/tmp/sonic/docker-sonic-vs.gz
+docker images | grep docker-sonic-vs]]></cmd>
+    <expect>docker-sonic-vs:latest</expect>
+    <note>用 HTTP/1.1。HTTP/2 下到一半会断，断点续传对这个地址会返回 400。</note>
+  </section>
+
+  <section id="s6">
+    <h>6. 实验 B：启动 SONiC VS</h>
+    <p>全部在 WSL。做之前先停掉实验 A（4.7）。</p>
+    <cmd os="wsl"><![CDATA[systemctl is-active docker
+docker images | grep docker-sonic-vs
+docker rm -f vs sw 2>/dev/null || true
+docker run --privileged -id --name sw debian bash]]></cmd>
+    <p>eth1…eth4 对应 Ethernet0、Ethernet4、Ethernet8、Ethernet12。</p>
+    <cmd os="wsl"><![CDATA[curl -fsSL -o /root/create_vnet.sh \
+  https://raw.githubusercontent.com/sonic-net/sonic-buildimage/master/platform/vs/create_vnet.sh
+chmod +x /root/create_vnet.sh
+/root/create_vnet.sh -n 4 sw
+ip netns list
+docker exec sw ip -br link]]></cmd>
+    <cmd os="wsl"><![CDATA[docker run --privileged \
+  -v /var/run/redis-vs/sw:/var/run/redis \
+  --network container:sw \
+  -d --name vs \
+  docker-sonic-vs:latest
+sleep 40
+docker ps
+docker exec vs supervisorctl status]]></cmd>
+    <expect>redis、teamd、swss、syncd 为 RUNNING</expect>
+    <cmd os="wsl"><![CDATA[docker exec -it vs bash]]></cmd>
+    <p>进容器之后文件系统是镜像里的，不是宿主机 /root。</p>
+    <cmd os="docker"><![CDATA[ps -ef | egrep 'teammgrd|teamd|teamsyncd|orchagent' | grep -v grep
+config portchannel add PortChannel0001
+config portchannel member add PortChannel0001 Ethernet0
+config portchannel member add PortChannel0001 Ethernet4
+show interfaces portchannel]]></cmd>
+    <note>没有 LACP 对端时，成员显示 (D) 是正常的。</note>
+    <cmd os="docker"><![CDATA[teamdctl PortChannel0001 state view
+redis-cli -n 0 HGETALL LAG_TABLE:PortChannel0001
+redis-cli -n 0 KEYS 'LAG_MEMBER_TABLE*'
+redis-cli -n 6 HGETALL 'LAG_TABLE|PortChannel0001'
+redis-cli -n 1 KEYS 'ASIC_STATE:SAI_OBJECT_TYPE_LAG*']]></cmd>
+    <p>连不上 TCP 时：</p>
+    <cmd os="docker"><![CDATA[redis-cli -s /var/run/redis/redis.sock -n 0 HGETALL LAG_TABLE:PortChannel0001]]></cmd>
+    <p>库号：0 APPL_DB，1 ASIC_DB，4 CONFIG_DB，6 STATE_DB。</p>
+    <topo><![CDATA[config portchannel
+  -> CONFIG_DB PORTCHANNEL / PORTCHANNEL_MEMBER
+  -> teammgrd 拉起 teamd
+  -> teamd 跑 LACP
+  -> teamsyncd 写 APPL_DB / STATE_DB
+  -> orchagent 写 ASIC_DB（虚拟 SAI）]]></topo>
+    <cmd os="docker"><![CDATA[exit]]></cmd>
+    <p>退出后回到 WSL 宿主机：</p>
+    <cmd os="wsl"><![CDATA[docker stop vs
+docker rm vs sw]]></cmd>
+  </section>
+
+  <section id="s7">
+    <h>7. 命令对应的代码</h>
+    <p>Cursor 打开 Windows 路径。WSL 里同一份是 /mnt/d/AI_Proj/Sonic/src/...</p>
+    <row><k>config portchannel add</k><path os="windows">D:\AI_Proj\Sonic\src\sonic-utilities\config\main.py</path></row>
+    <row><k>CONFIG_DB 字段</k><path os="windows">D:\AI_Proj\Sonic\src\yang\sonic-portchannel.yang</path></row>
+    <row><k>teammgrd</k><path os="windows">D:\AI_Proj\Sonic\src\sonic-swss\cfgmgr\teammgr.cpp</path></row>
+    <row><k>LACP 状态机</k><path os="windows">D:\AI_Proj\Sonic\src\libteam\teamd\teamd_runner_lacp.c</path></row>
+    <row><k>teamdctl</k><path os="windows">D:\AI_Proj\Sonic\src\libteam\utils\teamdctl.c</path></row>
+    <row><k>teamsyncd</k><path os="windows">D:\AI_Proj\Sonic\src\sonic-swss\teamsyncd\teamsync.cpp</path></row>
+    <row><k>PortsOrch</k><path os="windows">D:\AI_Proj\Sonic\src\sonic-swss\orchagent\portsorch.cpp</path></row>
+    <row><k>show portchannel</k><path os="windows">D:\AI_Proj\Sonic\src\sonic-utilities\show\interfaces\portchannel.py</path></row>
+    <row><k>测试</k><path os="windows">D:\AI_Proj\Sonic\src\sonic-swss\tests\test_portchannel.py</path></row>
+    <row><k>VS / ASIC_DB</k><path os="windows">D:\AI_Proj\Sonic\src\sonic-sairedis</path></row>
+    <warn>编译 teamd 不要用 /mnt/d/... 这份，用 /root/src/libteam。GitHub 直连经常失败；Windows PowerShell 克隆时用 http://127.0.0.1:9910。WSL 里看不到这个 localhost 代理。</warn>
+  </section>
+</guide>

@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>LAG/LACP 需求、计划与进展</title>
+  <style>
+    body { margin: 0; background: #f4f7fb; color: #1c2834; font-family: "Microsoft YaHei", "Segoe UI", sans-serif; line-height: 1.55; }
+    main { max-width: 1100px; margin: 0 auto; padding: 28px 20px 64px; }
+    header { background: #0b2545; color: #fff; padding: 28px 32px; border-radius: 12px; }
+    header h1 { margin: 0 0 10px; font-size: 26px; }
+    header p { margin: 0; color: #d6e2f0; }
+    section { background: #fff; margin: 16px 0; padding: 18px 22px 22px; border-radius: 10px; box-shadow: 0 1px 2px rgba(11,37,69,.06); }
+    h2 { margin: 0 0 12px; font-size: 20px; color: #0b2545; }
+    h3 { font-size: 16px; color: #0e7c66; margin: 18px 0 8px; }
+    table { width: 100%; border-collapse: collapse; font-size: 14px; }
+    th, td { text-align: left; vertical-align: top; padding: 8px 10px; border-bottom: 1px solid #e4e9f0; }
+    th { color: #5c6b7a; font-weight: 600; }
+    code, pre { font-family: Consolas, "Courier New", monospace; }
+    code { color: #1f6feb; font-size: 13px; }
+    pre { background: #0b2545; color: #e8f1fe; padding: 14px 16px; border-radius: 8px; overflow-x: auto; font-size: 13px; }
+    .note { background: #e8f1fe; color: #1f6feb; padding: 10px 12px; border-radius: 8px; }
+    .warn { background: #fff6e6; color: #a15c07; padding: 10px 12px; border-radius: 8px; }
+    .ok { background: #e7f6f2; color: #0e7c66; padding: 10px 12px; border-radius: 8px; }
+    a { color: #1f6feb; }
+    ul { margin: 8px 0 0; padding-left: 22px; }
+    .st { display: inline-block; font-size: 12px; padding: 1px 8px; border-radius: 10px; white-space: nowrap; }
+    .st-done { background: #e7f6f2; color: #0e7c66; }
+    .st-part { background: #e8f1fe; color: #1f6feb; }
+    .st-wip { background: #fff6e6; color: #a15c07; }
+    .st-todo { background: #eef1f5; color: #5c6b7a; }
+    .st-hold { background: #f3e8fe; color: #6d28d9; }
+    .st-block { background: #fde8e8; color: #b42318; }
+    .legend { display: flex; flex-wrap: wrap; gap: 8px 16px; font-size: 13px; margin: 8px 0 0; }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>LAG/LACP 需求、计划与进展</h1>
+    <p>11 月 18 日讨论落地。基线日期 2026-11-20。这是状态板，不是实验手册。</p>
+  </header>
+
+  <section>
+    <p class="note">相关页面：<a href="lag-lab.md">实验手册 lag-lab.md</a>　<a href="lag-lab.xml">lag-lab.xml</a>　<a href="src-overview.html">src 代码结构</a>　<a href="swss.html">SWSS 详解</a>　<a href="teamd.html">teamd 容器</a>　讲稿 <a href="lag-lacp.pptx">lag-lacp.pptx</a>　同内容 Markdown：<a href="project-status.md">project-status.md</a></p>
+    <p>状态只用六个：
+      <span class="st st-todo">未开始</span>
+      <span class="st st-wip">进行中</span>
+      <span class="st st-part">部分完成</span>
+      <span class="st st-done">已完成</span>
+      <span class="st st-hold">暂缓</span>
+      <span class="st st-block">阻塞</span>
+    </p>
+  </section>
+
+  <section>
+    <h2>1. 11 月 18 日讨论要点（需求）</h2>
+    <p>讨论原话收录。状态见第 2 节，这里不改口径。</p>
+    <ul>
+      <li>LAG/LACP 协议 basic</li>
+      <li>L2 协议 DC switch use case</li>
+      <li>软件架构</li>
+      <li>Option 1：SONiC（Broadcom）架构，二次开发</li>
+      <li>Option 2：从 0 开始</li>
+      <li>当前现状：license 类型</li>
+      <li>问题及我们的价值</li>
+      <li>自研栈的目标
+        <ul>
+          <li>协议栈</li>
+          <li>Telemetry / log / Troubleshooting / Alarm</li>
+          <li>性能 / 收敛时间 / Dimension</li>
+          <li>测试环境搭建</li>
+        </ul>
+      </li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>2. 计划及进展</h2>
+    <p class="ok">更新日：<strong>2026-11-20</strong>。证据链指向本仓库已有文档，避免和手册打架。</p>
+
+    <h3>学习与实验</h3>
+    <table>
+      <tr><th>项</th><th>状态</th><th>说明 / 证据</th><th>下一步</th></tr>
+      <tr>
+        <td>学习 LAG/LACP 协议本身</td>
+        <td><span class="st st-wip">进行中</span></td>
+        <td>标准文档已收集。从头读太难，用到哪里看哪里，结合 Lab A 实践。</td>
+        <td>非典型场景（切换、增删成员）时回头对照标准。</td>
+      </tr>
+      <tr>
+        <td>搭建开发测试环境</td>
+        <td><span class="st st-done">已完成</span></td>
+        <td>WSL Ubuntu-24.04 root ready。自定义内核 <code>CONFIG_NET_TEAM</code>。Docker iptables 已关。主要用 ip 模拟网元、发流、统计。</td>
+        <td>维护即可。</td>
+      </tr>
+      <tr>
+        <td>WSL 模拟 LAG/LACP（Lab A）</td>
+        <td><span class="st st-done">已完成</span></td>
+        <td>teamd 2 ports ↔ 2 ports；teamdctl 看协商；发流看计数。手册 <a href="lag-lab.md">lag-lab.md</a>。</td>
+        <td>—</td>
+      </tr>
+      <tr>
+        <td>非典型业务：切换、增加删除</td>
+        <td><span class="st st-todo">未开始</span></td>
+        <td>Lab A 只覆盖稳态协商和计数。</td>
+        <td>在现有 netns 拓扑上做 member down/up、port add/remove。</td>
+      </tr>
+      <tr>
+        <td>部署 SONiC 的 LAG/LACP（Lab B）</td>
+        <td><span class="st st-todo">未开始</span></td>
+        <td><code>docker-sonic-vs:latest</code> 已加载，容器还没起。对应「Sonic docker 运行镜像部署 Todo」。</td>
+        <td>按手册第 6 节起 vs，走 CLI → Redis 整条链。</td>
+      </tr>
+    </table>
+
+    <h3>架构、代码、License</h3>
+    <table>
+      <tr><th>项</th><th>状态</th><th>说明 / 证据</th><th>下一步</th></tr>
+      <tr>
+        <td>分析 SONiC 总体业务架构、各 APP 软件架构</td>
+        <td><span class="st st-part">部分完成</span></td>
+        <td>容器不是完整清单；swss 是守护进程不是库。见 <a href="src-overview.html">src-overview</a>、<a href="swss.html">swss</a>。</td>
+        <td>补 syncd / SAI 侧和各容器进程表。</td>
+      </tr>
+      <tr>
+        <td>Sonic 业务流分析</td>
+        <td><span class="st st-done">已完成</span></td>
+        <td><pre>CLI → CONFIG_DB → teammgrd → teamd → teamsyncd → PortsOrch → SAI API → ASIC_DB → syncd → Switch</pre>
+        自研 L2 也会采用类似总线；一个还是多个 APP 再分析。</td>
+        <td>Lab B 用真实进程把这条链跑通。</td>
+      </tr>
+      <tr>
+        <td>业务链相关 APP 代码 clone / 编译 / 部署运行</td>
+        <td><span class="st st-part">部分完成</span></td>
+        <td>已 clone：sonic-utilities、sonic-swss、sonic-sairedis、libteam、yang。teamd 1.32 已在 WSL <code>/opt/libteam-dev</code> 编过。整链部署运行还在研究。</td>
+        <td>Lab B 里验证 teammgrd / teamsyncd / orchagent；不编整棵 sonic-buildimage。</td>
+      </tr>
+      <tr>
+        <td>业务链各组件软件架构、消息交互</td>
+        <td><span class="st st-part">部分完成</span></td>
+        <td>src-overview.html 已有「谁连谁」和时序图（含 SAI / syncd / Switch）。</td>
+        <td>按进程补 Redis 表和 netlink 字段。</td>
+      </tr>
+      <tr>
+        <td>License 分析</td>
+        <td><span class="st st-hold">暂缓</span></td>
+        <td>各子模块类型不同。用到的时候再拿出来分析。</td>
+        <td>第一次要二次开发或再分发某个仓库时再拆。</td>
+      </tr>
+      <tr>
+        <td>Sonic 开发环境部署（整树）</td>
+        <td><span class="st st-done">已完成</span></td>
+        <td>已了解整树太大。转向分 APP 开发和部署。</td>
+        <td>维持分 APP，不回头编全量 buildimage。</td>
+      </tr>
+    </table>
+
+    <h3>路线选择与自研目标</h3>
+    <table>
+      <tr><th>项</th><th>状态</th><th>说明 / 证据</th><th>下一步</th></tr>
+      <tr>
+        <td>Option 1 vs Option 2 优劣势</td>
+        <td><span class="st st-block">阻塞</span></td>
+        <td>没有理解现有软件架构的情况下，很难得出结论。</td>
+        <td>Lab B + 消息交互补完后再写对比。</td>
+      </tr>
+      <tr>
+        <td>问题及我们的价值</td>
+        <td><span class="st st-wip">进行中</span></td>
+        <td>讲稿 <a href="lag-lacp.pptx">lag-lacp.pptx</a> 有场景和实现方式。尚未收成独立结论。</td>
+        <td>和 Option 对比一起写。</td>
+      </tr>
+      <tr>
+        <td>自研：协议栈</td>
+        <td><span class="st st-todo">未开始</span></td>
+        <td>目标已记。倾向类似 CLI → DB → 协议进程 → orch → SAI。</td>
+        <td>先吃透 SONiC 这条链。</td>
+      </tr>
+      <tr>
+        <td>自研：Telemetry / log / Troubleshooting / Alarm</td>
+        <td><span class="st st-todo">未开始</span></td>
+        <td>目标已记，未量化。</td>
+        <td>看 SONiC tlm_teamd、STATE_DB、pmon/telemetry 怎么做再定。</td>
+      </tr>
+      <tr>
+        <td>自研：性能 / 收敛时间 / Dimension</td>
+        <td><span class="st st-todo">未开始</span></td>
+        <td>目标已记，无数字门槛。</td>
+        <td>Lab 做出切换后再测收敛，再写 Dimension。</td>
+      </tr>
+      <tr>
+        <td>扩展：LLDP、M-LAG、BGP EVPN Multi-Homing</td>
+        <td><span class="st st-todo">未开始</span></td>
+        <td>L2 后续需求，当前只做 LAG/LACP。</td>
+        <td>Option 选定后再排。</td>
+      </tr>
+    </table>
+  </section>
+
+  <section>
+    <h2>3. 当前结论（到 2026-11-20）</h2>
+    <ul>
+      <li>协议学习走实践，不先通读标准。</li>
+      <li>最小验证用 WSL + teamd，不编整棵 SONiC。</li>
+      <li>SONiC PortChannel 控制面走 Redis 总线；teamd 只覆盖 Linux 侧 LACP，配置和芯片不在 teamd 容器。</li>
+      <li>Option 1 / Option 2 先不拍板。</li>
+      <li>License 用到再拆。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>4. 变更记录</h2>
+    <table>
+      <tr><th>日期</th><th>改了什么</th></tr>
+      <tr>
+        <td>2026-11-20</td>
+        <td>建页。把 11 月 18 日需求与仓库真实进度对齐：Lab A 已完成；Lab B / 非典型业务未开始；架构与 clone 部分完成；Option 对比阻塞；License 暂缓。</td>
+      </tr>
+      <tr>
+        <td>2026-11-23</td>
+        <td>更正：teamsyncd 部署在 teamd 容器，不在 swss 容器（依据 sonic-buildimage supervisord 模板）。已改 swss、teamd、src-overview 页和 PPT 脚本；teamd 页新增“和容器外怎么交互”一节。</td>
+      </tr>
+    </table>
+    <p class="warn">下次更新：只改第 2 节对应行的状态、说明、下一步，并在本表加一行日期。不要另开一份进度文档。</p>
+  </section>
+</main>
+</body>
+</html>
