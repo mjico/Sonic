@@ -63,11 +63,13 @@ def parse_syslog_line(raw_line: str, idx: int) -> dict:
 
     lower = f"{tag} {msg}".lower()
     level = "info"
-    if any(k in lower for k in ["error", "err:", "failed", "fatal", "crit", "panic"]):
+    if tag.upper() == "LAB_ACTION":
+        level = "action"
+    elif any(k in lower for k in ["error", "err:", "failed", "fatal", "crit", "panic"]):
         level = "err"
-    elif any(k in lower for k in ['-> "current"', "went up", "carrier changed to up", "successfully started"]):
+    elif any(k in lower for k in ['-> "current"', "went up", "carrier changed to up", "successfully started", "selected into aggregator", "enabling port"]):
         level = "ok"
-    elif any(k in lower for k in ["warn", '-> "expired"', '-> "defaulted"', '-> "disabled"', "went down", "removed"]):
+    elif any(k in lower for k in ["warn", '-> "expired"', '-> "defaulted"', '-> "disabled"', "went down", "carrier changed to down", "unselected from aggregator", "disabling port", "removed"]):
         level = "warn"
 
     return {
@@ -115,11 +117,51 @@ def read_docker_lines(container: str, max_lines: int = 5000) -> tuple[list[str],
 
 
 PRESETS = {
-    "lag": r"teamd|teammgrd|teamsyncd|tlm_teamd|portchannel|lacp|sw-eth|peer-eth|pc\d",
+    "lag": r"teamd|teammgrd|teamsyncd|tlm_teamd|portchannel|lacp|sw-eth|peer-eth|pc\d|LAB_ACTION",
     "sonic": r"teamd|teammgrd|teamsyncd|tlm_teamd|orchagent|syncd|portsyncd|swss|redis|bgpd",
     "kernel": r"kernel|veth|link|eth\d|PortChannel",
     "all": "",
 }
+
+
+LAB_IFACES = [
+    ("sw", "PortChannel0001", "SW 聚合口"),
+    ("sw", "sw-eth0", "SW 成员线 1"),
+    ("sw", "sw-eth1", "SW 成员线 2"),
+    ("peer", "pc0", "PEER 聚合口"),
+    ("peer", "peer-eth0", "PEER 成员线 1"),
+    ("peer", "peer-eth1", "PEER 成员线 2"),
+]
+
+
+def query_counters() -> dict:
+    if not os.path.exists("/var/run/netns/sw"):
+        return {"active": False, "ts": time.time(), "ifaces": []}
+
+    script = r"""
+for ns in sw peer; do
+  for d in /var/empty; do :; done
+done
+ip netns exec sw sh -c 'for i in PortChannel0001 sw-eth0 sw-eth1; do [ -d /sys/class/net/$i ] && echo "sw|$i|$(cat /sys/class/net/$i/carrier 2>/dev/null || echo 0)|$(cat /sys/class/net/$i/statistics/tx_packets)|$(cat /sys/class/net/$i/statistics/rx_packets)|$(cat /sys/class/net/$i/statistics/tx_dropped)"; done' 2>/dev/null
+ip netns exec peer sh -c 'for i in pc0 peer-eth0 peer-eth1; do [ -d /sys/class/net/$i ] && echo "peer|$i|$(cat /sys/class/net/$i/carrier 2>/dev/null || echo 0)|$(cat /sys/class/net/$i/statistics/tx_packets)|$(cat /sys/class/net/$i/statistics/rx_packets)|$(cat /sys/class/net/$i/statistics/tx_dropped)"; done' 2>/dev/null
+"""
+    proc = subprocess.run(["sh", "-c", script], capture_output=True, text=True, timeout=2)
+    desc_map = {(ns, ifn): d for ns, ifn, d in LAB_IFACES}
+    items = []
+    for line in proc.stdout.strip().splitlines():
+        parts = line.split("|")
+        if len(parts) == 6:
+            ns, ifn, carrier, tx, rx, drop = parts
+            items.append({
+                "ns": ns,
+                "ifname": ifn,
+                "desc": desc_map.get((ns, ifn), ""),
+                "carrier": carrier == "1",
+                "tx": int(tx),
+                "rx": int(rx),
+                "drop": int(drop),
+            })
+    return {"active": len(items) > 0, "ts": time.time(), "ifaces": items}
 
 
 def query_logs(params: dict) -> dict:
@@ -240,6 +282,23 @@ INDEX_HTML = r"""<!DOCTYPE html>
     tr.lv-warn td.msg { color: #fcd34d; }
     tr.lv-err { background: rgba(224, 49, 49, 0.14); }
     tr.lv-err td.msg { color: #fca5a5; font-weight: 600; }
+    tr.lv-action { background: rgba(59, 130, 246, 0.22); border-top: 1px solid #3b82f6; border-bottom: 1px solid #3b82f6; }
+    tr.lv-action td.tag { color: #c084fc; }
+    tr.lv-action td.msg { color: #ffffff; font-weight: 700; }
+
+    .cnt-panel { background: var(--card); border-radius: 10px; padding: 12px 16px; margin-top: 12px; box-shadow: 0 1px 3px rgba(11,37,69,.07); }
+    .cnt-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+    .cnt-head h2 { margin: 0; font-size: 15px; color: var(--navy); }
+    .cnt-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 8px; }
+    .cnt-card { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; background: #f8fafc; font-size: 12px; }
+    .cnt-card.down { background: #fff5f5; border-color: #ffc9c9; }
+    .cnt-top { display: flex; justify-content: space-between; align-items: center; font-weight: 700; color: var(--navy); margin-bottom: 4px; }
+    .badge-up { background: #d3f9d8; color: #2b8a3e; padding: 1px 6px; border-radius: 99px; font-size: 11px; }
+    .badge-down { background: #ffe3e3; color: #c92a2a; padding: 1px 6px; border-radius: 99px; font-size: 11px; }
+    .cnt-pps { font-family: Consolas, monospace; font-size: 14px; font-weight: 700; color: var(--blue); margin: 3px 0; }
+    .cnt-bar-bg { height: 5px; background: #e2e8f0; border-radius: 3px; overflow: hidden; margin: 4px 0; }
+    .cnt-bar-fill { height: 100%; background: var(--teal); transition: width .3s; }
+    .cnt-sub { font-family: Consolas, monospace; color: var(--muted); font-size: 11px; }
 
     mark { background: #f59f00; color: #0b2545; padding: 0 2px; border-radius: 2px; }
     .empty { padding: 36px; text-align: center; color: #94a3b8; }
@@ -303,6 +362,14 @@ INDEX_HTML = r"""<!DOCTYPE html>
       </div>
     </div>
 
+    <div class="cnt-panel" id="cntPanel">
+      <div class="cnt-head">
+        <h2>📊 实验 A 实时端口速率与计数（1秒刷新 · sw ➔ peer）</h2>
+        <span style="font-size:12px;color:#5c6b7a" id="cntHint">检测 sw/peer 命名空间中...</span>
+      </div>
+      <div class="cnt-grid" id="cntGrid"></div>
+    </div>
+
     <div class="meta-bar">
       <div id="summaryText">正在加载...</div>
       <div><label><input type="checkbox" id="autoScrollChk" checked> 新日志自动滚到底部</label></div>
@@ -328,7 +395,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
 
 <script>
   const PRESET_PATTERNS = {
-    lag: "teamd|teammgrd|teamsyncd|tlm_teamd|portchannel|lacp|sw-eth|peer-eth|pc\\d",
+    lag: "teamd|teammgrd|teamsyncd|tlm_teamd|portchannel|lacp|sw-eth|peer-eth|pc\\d|LAB_ACTION",
     sonic: "teamd|teammgrd|teamsyncd|tlm_teamd|orchagent|syncd|portsyncd|swss|redis|bgpd",
     kernel: "kernel|veth|link|eth\\d|PortChannel",
     all: ""
@@ -542,8 +609,50 @@ INDEX_HTML = r"""<!DOCTYPE html>
     a.click();
   });
 
+  let prevCnt = null;
+  async function fetchCounters() {
+    const cntGrid = document.getElementById("cntGrid");
+    const cntHint = document.getElementById("cntHint");
+    try {
+      const resp = await fetch("/api/counters");
+      const data = await resp.json();
+      if (!data.active) {
+        cntHint.textContent = "当前未运行实验 A（运行 lacp-failover-lab.sh setup 后自动显示 6 个端口实时速率）";
+        cntGrid.innerHTML = "";
+        prevCnt = null;
+        return;
+      }
+      const dt = prevCnt ? Math.max(data.ts - prevCnt.ts, 0.2) : 1;
+      const prevMap = {};
+      if (prevCnt) {
+        prevCnt.ifaces.forEach(x => { prevMap[x.ns + ":" + x.ifname] = x; });
+      }
+      cntHint.textContent = "绿条=实时收发占比（以 220 pkt/s 为满刻度）";
+      cntGrid.innerHTML = data.ifaces.map(it => {
+        const key = it.ns + ":" + it.ifname;
+        const p = prevMap[key];
+        const txPps = p ? Math.max(0, (it.tx - p.tx) / dt) : 0;
+        const rxPps = p ? Math.max(0, (it.rx - p.rx) / dt) : 0;
+        const mainPps = it.ns === "sw" ? txPps : rxPps;
+        const pct = Math.min(100, Math.round((mainPps / 220) * 100));
+        const badge = it.carrier ? `<span class="badge-up">CARRIER UP</span>` : `<span class="badge-down">DOWN</span>`;
+        const cls = it.carrier ? "cnt-card" : "cnt-card down";
+        return `<div class="${cls}">
+          <div class="cnt-top"><span>${it.ns}:${it.ifname}</span>${badge}</div>
+          <div style="color:#5c6b7a;margin-bottom:2px;">${it.desc}</div>
+          <div class="cnt-pps">TX ${txPps.toFixed(0)}/s · RX ${rxPps.toFixed(0)}/s</div>
+          <div class="cnt-bar-bg"><div class="cnt-bar-fill" style="width:${pct}%"></div></div>
+          <div class="cnt-sub">总TX:${it.tx} 总RX:${it.rx} Drop:${it.drop}</div>
+        </div>`;
+      }).join("");
+      prevCnt = data;
+    } catch (_) {}
+  }
+
   fetchLogs(true);
-  setInterval(() => { if (liveOn) fetchLogs(false); }, 2000);
+  fetchCounters();
+  setInterval(() => { if (liveOn) fetchLogs(false); }, 1500);
+  setInterval(() => { if (liveOn) fetchCounters(); }, 1000);
 </script>
 </body>
 </html>
@@ -567,6 +676,14 @@ class LogRequestHandler(BaseHTTPRequestHandler):
         elif parsed.path == "/api/logs":
             params = parse_qs(parsed.query)
             payload = json.dumps(query_logs(params), ensure_ascii=False).encode("utf-8")
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+        elif parsed.path == "/api/counters":
+            payload = json.dumps(query_counters(), ensure_ascii=False).encode("utf-8")
             self.send_response(HTTPStatus.OK)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
