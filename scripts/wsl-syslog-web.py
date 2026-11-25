@@ -114,10 +114,21 @@ def read_docker_lines(container: str, max_lines: int = 5000) -> tuple[list[str],
         return [], str(e)
 
 
+PRESETS = {
+    "lag": r"teamd|teammgrd|teamsyncd|tlm_teamd|portchannel|lacp|sw-eth|peer-eth|pc\d",
+    "sonic": r"teamd|teammgrd|teamsyncd|tlm_teamd|orchagent|syncd|portsyncd|swss|redis|bgpd",
+    "kernel": r"kernel|veth|link|eth\d|PortChannel",
+    "all": "",
+}
+
+
 def query_logs(params: dict) -> dict:
     source = params.get("source", ["wsl"])[0]
-    preset = params.get("preset", ["lag"])[0]
+    preset = params.get("preset", ["custom"])[0]
     keyword = params.get("q", [""])[0].strip()
+    if not keyword and preset in PRESETS:
+        keyword = PRESETS[preset]
+
     hide_noise = params.get("hide_noise", ["1"])[0] == "1"
     include_rot = params.get("rotated", ["0"])[0] == "1"
     since_ts = params.get("since_ts", [""])[0].strip()
@@ -130,32 +141,18 @@ def query_logs(params: dict) -> dict:
     else:
         raw_lines = read_local_lines(include_rotated=include_rot)
 
-    preset_re = None
-    if preset == "lag":
-        preset_re = re.compile(
-            r"teamd|teammgrd|teamsyncd|tlm_teamd|portchannel|lacp|sw-eth|peer-eth|pc\d",
-            re.IGNORECASE,
-        )
-    elif preset == "sonic":
-        preset_re = re.compile(
-            r"teamd|teammgrd|teamsyncd|tlm_teamd|orchagent|syncd|portsyncd|swss|redis|bgpd",
-            re.IGNORECASE,
-        )
-    elif preset == "kernel":
-        preset_re = re.compile(r"kernel|veth|link|eth\d|PortChannel", re.IGNORECASE)
-
+    regex_hint = ""
     kw_re = None
     if keyword:
         try:
             kw_re = re.compile(keyword, re.IGNORECASE)
-        except re.error:
+        except re.error as e:
+            regex_hint = f"正则语法未闭合 ({e})，已临时按纯文本匹配"
             kw_re = re.compile(re.escape(keyword), re.IGNORECASE)
 
     matched = []
     for i, line in enumerate(raw_lines, start=1):
         if hide_noise and NOISE_RE.search(line):
-            continue
-        if preset_re and not preset_re.search(line):
             continue
         if kw_re and not kw_re.search(line):
             continue
@@ -170,6 +167,7 @@ def query_logs(params: dict) -> dict:
     return {
         "ok": True,
         "warning": warning,
+        "regex_hint": regex_hint,
         "server_time": now_str,
         "scanned": len(raw_lines),
         "matched": total_matched,
@@ -208,7 +206,12 @@ INDEX_HTML = r"""<!DOCTYPE html>
     .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
     label { font-size: 13px; color: var(--muted); font-weight: 600; }
     select, input[type="text"] { padding: 7px 10px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 13px; font-family: inherit; }
-    input[type="text"] { min-width: 260px; flex: 1; }
+    input[type="text"] { min-width: 320px; flex: 1; font-family: Consolas, "Courier New", monospace; color: #0b2545; background: #f8fafc; }
+    input[type="text"]:focus { outline: none; border-color: var(--blue); background: #fff; box-shadow: 0 0 0 2px rgba(31,111,235,.15); }
+    .regex-tip { font-size: 12px; color: var(--muted); background: #f8fafc; border: 1px dashed #cbd5e1; border-radius: 6px; padding: 6px 10px; display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+    .regex-tip code { font-family: Consolas, monospace; color: var(--blue); background: #e8f1fe; padding: 1px 5px; border-radius: 4px; cursor: pointer; }
+    .regex-tip code:hover { background: #d0e2ff; }
+    .regex-err { color: var(--amber); font-weight: 600; margin-left: auto; }
     .preset-group { display: flex; flex-wrap: wrap; gap: 6px; }
     button { cursor: pointer; border: 1px solid #cbd5e1; background: #fff; color: #1c2834; padding: 6px 12px; border-radius: 6px; font-size: 13px; transition: all .15s; }
     button:hover { border-color: var(--blue); color: var(--blue); }
@@ -261,18 +264,19 @@ INDEX_HTML = r"""<!DOCTYPE html>
           <option value="docker:teamd">Docker 容器 teamd（独立 teamd 容器）</option>
         </select>
 
-        <label style="margin-left:8px;">预设视图：</label>
+        <label style="margin-left:8px;">预设模板（点击自动填入下方正则框）：</label>
         <div class="preset-group" id="presetGroup">
           <button data-preset="lag" class="active">LAG / teamd 专属</button>
           <button data-preset="sonic">SONiC 全组件</button>
           <button data-preset="kernel">内核 / 网口</button>
-          <button data-preset="all">全部日志</button>
+          <button data-preset="all">全部日志（清空）</button>
         </div>
       </div>
 
       <div class="row">
         <label>搜索 / 正则：</label>
-        <input type="text" id="searchInput" placeholder="输入关键词过滤，如 PortChannel0001、sw-eth1、current、expired...">
+        <input type="text" id="searchInput" spellcheck="false" placeholder="支持完整正则，为空表示不过滤...">
+        <button class="btn-clear" id="clearInputBtn" title="清空正则框">清空</button>
 
         <label><input type="checkbox" id="hideNoiseChk" checked> 屏蔽 WSL 背景噪音</label>
         <label><input type="checkbox" id="rotatedChk"> 含 syslog.1 历史</label>
@@ -287,6 +291,15 @@ INDEX_HTML = r"""<!DOCTYPE html>
         <button class="btn-clear" id="resetMarkBtn" style="display:none;">取消时间起点</button>
         <button class="btn-live on" id="liveBtn">● 自动刷新 (2s)</button>
         <button id="exportBtn">导出 .log</button>
+      </div>
+
+      <div class="regex-tip" id="regexTipBar">
+        <span>正则语法参考（点击可填入试试）：</span>
+        <span>或关系 <code data-sample="teamd_PortChannel0001|teamd_pc0">teamd_PortChannel0001|teamd_pc0</code></span>
+        <span>顺序匹配 <code data-sample="sw-eth\d.*current">sw-eth\d.*current</code></span>
+        <span>状态变化 <code data-sample="Changed port state.*->">Changed port state.*-&gt;</code></span>
+        <span>只看报错/断连 <code data-sample="failed|error|went down|expired">failed|error|went down|expired</code></span>
+        <span class="regex-err" id="regexHint"></span>
       </div>
     </div>
 
@@ -314,6 +327,13 @@ INDEX_HTML = r"""<!DOCTYPE html>
   </main>
 
 <script>
+  const PRESET_PATTERNS = {
+    lag: "teamd|teammgrd|teamsyncd|tlm_teamd|portchannel|lacp|sw-eth|peer-eth|pc\\d",
+    sonic: "teamd|teammgrd|teamsyncd|tlm_teamd|orchagent|syncd|portsyncd|swss|redis|bgpd",
+    kernel: "kernel|veth|link|eth\\d|PortChannel",
+    all: ""
+  };
+
   let currentPreset = "lag";
   let sinceTs = "";
   let liveOn = true;
@@ -322,6 +342,8 @@ INDEX_HTML = r"""<!DOCTYPE html>
 
   const sourceSel = document.getElementById("sourceSel");
   const searchInput = document.getElementById("searchInput");
+  const clearInputBtn = document.getElementById("clearInputBtn");
+  const regexHint = document.getElementById("regexHint");
   const hideNoiseChk = document.getElementById("hideNoiseChk");
   const rotatedChk = document.getElementById("rotatedChk");
   const limitSel = document.getElementById("limitSel");
@@ -336,26 +358,65 @@ INDEX_HTML = r"""<!DOCTYPE html>
   const statusPill = document.getElementById("statusPill");
   const warnBanner = document.getElementById("warnBanner");
 
+  // 初始化把默认预设填入正则框
+  searchInput.value = PRESET_PATTERNS[currentPreset];
+
   function escHtml(s) {
     return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   }
 
-  function highlight(text, kw) {
-    const safe = escHtml(text);
-    if (!kw) return safe;
+  // 支持真实正则高亮（含 | 分支、\d 等），并防止空分支死循环
+  function highlight(text, pattern) {
+    if (!pattern) return escHtml(text);
+    const trimmed = pattern.replace(/^\|+|\|+$/g, "");
+    if (!trimmed) return escHtml(text);
+    let re;
     try {
-      const re = new RegExp("(" + kw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + ")", "gi");
-      return safe.replace(re, "<mark>$1</mark>");
+      re = new RegExp(trimmed, "gi");
     } catch (_) {
-      return safe;
+      try {
+        re = new RegExp(trimmed.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi");
+      } catch (__) {
+        return escHtml(text);
+      }
     }
+    let out = "";
+    let lastIdx = 0;
+    let m;
+    let guard = 0;
+    while ((m = re.exec(text)) !== null && guard < 200) {
+      guard++;
+      if (m[0].length === 0) {
+        re.lastIndex++;
+        continue;
+      }
+      out += escHtml(text.slice(lastIdx, m.index));
+      out += "<mark>" + escHtml(m[0]) + "</mark>";
+      lastIdx = m.index + m[0].length;
+    }
+    out += escHtml(text.slice(lastIdx));
+    return out;
+  }
+
+  function syncPresetActiveState() {
+    const val = searchInput.value.trim();
+    currentPreset = "custom";
+    document.querySelectorAll("#presetGroup button").forEach(b => {
+      const p = b.dataset.preset;
+      if (PRESET_PATTERNS[p] === val) {
+        b.classList.add("active");
+        currentPreset = p;
+      } else {
+        b.classList.remove("active");
+      }
+    });
   }
 
   async function fetchLogs(forceScroll = false) {
     const q = searchInput.value.trim();
     const params = new URLSearchParams({
       source: sourceSel.value,
-      preset: currentPreset,
+      preset: "custom",
       q: q,
       hide_noise: hideNoiseChk.checked ? "1" : "0",
       rotated: rotatedChk.checked ? "1" : "0",
@@ -367,6 +428,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
       const resp = await fetch("/api/logs?" + params.toString());
       const data = await resp.json();
       statusPill.textContent = (liveOn ? "LIVE · " : "PAUSED · ") + data.server_time;
+      regexHint.textContent = data.regex_hint || "";
 
       if (data.warning) {
         warnBanner.style.display = "block";
@@ -386,7 +448,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
       lastItems = data.items;
 
       if (!data.items.length) {
-        logBody.innerHTML = `<tr><td colspan="3" class="empty">当前筛选条件下暂无日志（可尝试勾选“含 syslog.1 历史”或切换到“全部日志”）</td></tr>`;
+        logBody.innerHTML = `<tr><td colspan="3" class="empty">当前正则未匹配到日志（可修改上方正则框、勾选“含 syslog.1 历史”或点“全部日志”）</td></tr>`;
         return;
       }
 
@@ -411,11 +473,30 @@ INDEX_HTML = r"""<!DOCTYPE html>
   document.getElementById("presetGroup").addEventListener("click", e => {
     const btn = e.target.closest("button[data-preset]");
     if (!btn) return;
-    document.querySelectorAll("#presetGroup button").forEach(b => b.classList.remove("active"));
-    btn.classList.add("active");
-    currentPreset = btn.dataset.preset;
+    const p = btn.dataset.preset;
+    searchInput.value = PRESET_PATTERNS[p] ?? "";
+    syncPresetActiveState();
     lastSignature = "";
     fetchLogs(true);
+    searchInput.focus();
+  });
+
+  document.getElementById("regexTipBar").addEventListener("click", e => {
+    const codeEl = e.target.closest("code[data-sample]");
+    if (!codeEl) return;
+    searchInput.value = codeEl.dataset.sample;
+    syncPresetActiveState();
+    lastSignature = "";
+    fetchLogs(true);
+    searchInput.focus();
+  });
+
+  clearInputBtn.addEventListener("click", () => {
+    searchInput.value = "";
+    syncPresetActiveState();
+    lastSignature = "";
+    fetchLogs(true);
+    searchInput.focus();
   });
 
   [sourceSel, hideNoiseChk, rotatedChk, limitSel].forEach(el => {
@@ -424,6 +505,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
 
   let debounceTimer = null;
   searchInput.addEventListener("input", () => {
+    syncPresetActiveState();
     clearTimeout(debounceTimer);
     debounceTimer = setTimeout(() => { lastSignature = ""; fetchLogs(false); }, 220);
   });
