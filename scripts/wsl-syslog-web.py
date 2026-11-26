@@ -412,28 +412,12 @@ def run_template_init(template_id: str) -> dict:
         if not os.path.exists(LAB_A_SCRIPT):
             raise RuntimeError(f"未找到脚本: {LAB_A_SCRIPT}")
         emit_lab_log("LAB_ACTION", ">>> [模板初始化] 正在构建实验 A (netns:sw <-> netns:peer) 双线 LACP 拓扑...")
-        proc = subprocess.run(
-            ["bash", LAB_A_SCRIPT, "setup"],
-            capture_output=True,
-            text=True,
-            timeout=25,
-        )
-        if proc.returncode != 0:
-            raise RuntimeError((proc.stderr or proc.stdout or "初始化失败").strip())
-        return {"ok": True, "output": proc.stdout[-1500:]}
+        return topo_builder.run_script_with_trace(LAB_A_SCRIPT, "setup", timeout=25.0)
     if template_id == "l2_dc_vlan":
         if not os.path.exists(LAB_L2_VLAN_SCRIPT):
             raise RuntimeError(f"未找到脚本: {LAB_L2_VLAN_SCRIPT}")
         emit_lab_log("LAB_ACTION", ">>> [模板初始化] 正在构建双交换机 LACP Trunk + VLAN 10/20 二层数据中心拓扑...")
-        proc = subprocess.run(
-            ["bash", LAB_L2_VLAN_SCRIPT, "setup"],
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-        if proc.returncode != 0:
-            raise RuntimeError((proc.stderr or proc.stdout or "初始化失败").strip())
-        return {"ok": True, "output": proc.stdout[-1500:]}
+        return topo_builder.run_script_with_trace(LAB_L2_VLAN_SCRIPT, "setup", timeout=30.0)
     raise ValueError(f"未知初始化模板: {template_id}")
 
 
@@ -621,7 +605,19 @@ INDEX_HTML = r"""<!DOCTYPE html>
     .btab-pane.active { display: block; }
     .chk-pills { display: flex; flex-wrap: wrap; gap: 6px; }
     .chk-pill { display: inline-flex; align-items: center; gap: 4px; background: #fff; border: 1px solid #cbd5e1; padding: 3px 8px; border-radius: 6px; font-size: 12px; font-family: Consolas, monospace; cursor: pointer; }
-    .cmd-echo { margin-top: 8px; background: #0d1b2a; color: #7ee0c6; font-family: Consolas, monospace; font-size: 12px; padding: 7px 11px; border-radius: 6px; white-space: pre-wrap; display: none; }
+    .cmd-echo-wrap { margin-top: 10px; background: #0d1b2a; border-radius: 7px; overflow: hidden; display: none; border: 1px solid #1e3a5f; }
+    .cmd-echo-head { display: flex; justify-content: space-between; align-items: center; padding: 5px 11px; background: #162a42; color: #93c5fd; font-size: 12px; font-weight: 700; }
+    .cmd-echo { color: #7ee0c6; font-family: Consolas, monospace; font-size: 12px; padding: 8px 11px; white-space: pre-wrap; max-height: 220px; overflow-y: auto; margin: 0; }
+    .topo-err-box { margin-top: 10px; background: #fff5f5; border: 1.5px solid #ffa8a8; border-radius: 7px; padding: 9px 12px; color: #c92a2a; font-size: 12.5px; display: none; }
+    .topo-err-head { display: flex; justify-content: space-between; align-items: center; font-weight: 700; margin-bottom: 4px; gap: 8px; }
+    .topo-err-body { font-family: Consolas, "Microsoft YaHei", monospace; white-space: pre-wrap; color: #7f1d1d; line-height: 1.5; }
+    .res-table-wrap { max-height: 195px; overflow-y: auto; border: 1px solid #cbd5e1; border-radius: 6px; background: #fff; margin-bottom: 9px; }
+    table.res-table { width: 100%; border-collapse: collapse; font-size: 12px; color: #1e293b; }
+    table.res-table thead th { position: sticky; top: 0; background: #f1f5f9; color: #334155; font-weight: 700; padding: 5px 8px; border-bottom: 1px solid #cbd5e1; font-size: 11.5px; z-index: 1; }
+    table.res-table tbody tr { border-bottom: 1px solid #e2e8f0; background: #fff; }
+    table.res-table tbody tr:hover { background: #f0f7ff; }
+    table.res-table td { padding: 4px 8px; vertical-align: middle; font-family: Consolas, "Microsoft YaHei", monospace; color: #1e293b; }
+    .edit-banner { background: #e8f1fe; border: 1px solid #93c5fd; color: #0b2545; padding: 5px 10px; border-radius: 6px; font-size: 12px; margin-bottom: 7px; display: none; align-items: center; justify-content: space-between; gap: 8px; }
     .route-list { margin-top: 8px; font-family: Consolas, monospace; font-size: 12px; color: #334155; display: flex; flex-wrap: wrap; gap: 6px; }
     .route-tag { background: #fff; border: 1px solid #cbd5e1; border-radius: 5px; padding: 2px 8px; display: inline-flex; align-items: center; gap: 6px; }
 
@@ -765,20 +761,77 @@ INDEX_HTML = r"""<!DOCTYPE html>
 
         <!-- Tab 1: Namespace -->
         <div class="btab-pane active" id="btab-ns">
+          <div class="res-table-wrap">
+            <table class="res-table">
+              <thead>
+                <tr>
+                  <th>节点标识</th>
+                  <th>类型</th>
+                  <th>网口统计与列表</th>
+                  <th>已配 IPv4 地址</th>
+                  <th>关联依赖 (连线 / 聚合 / 协议进程)</th>
+                  <th style="width:175px;">操作</th>
+                </tr>
+              </thead>
+              <tbody id="nsCrudTableBody"></tbody>
+            </table>
+          </div>
+          <div class="edit-banner" id="nsEditBanner">
+            <span>✏️ 正在重命名节点 <b id="nsEditOldLabel"></b> ➔ 新名称：<input type="text" id="nsEditNewInput" style="width:140px;font-family:Consolas,monospace;padding:3px 7px;"></span>
+            <span class="row">
+              <button id="nsSaveRenameBtn" class="primary">保存重命名</button>
+              <button id="nsCancelRenameBtn">取消</button>
+            </span>
+          </div>
           <div class="row">
             <label>新建命名空间：</label>
             <input type="text" id="newNsName" placeholder="例如 r1、leaf1、host1" style="width:160px;font-family:Consolas,monospace;">
             <button id="createNsBtn" class="primary">+ 创建 netns</button>
 
             <span style="margin:0 10px;color:#cbd5e1;">|</span>
-            <label>删除命名空间：</label>
+            <label>快捷删除：</label>
             <select id="delNsSel"></select>
             <button id="deleteNsBtn" class="danger">删除选中 netns</button>
           </div>
         </div>
 
-        <!-- Tab 2: veth 连线与删口 -->
+        <!-- Tab 2: veth 连线与接口 -->
         <div class="btab-pane" id="btab-veth">
+          <div class="res-table-wrap">
+            <table class="res-table">
+              <thead>
+                <tr>
+                  <th>本端 (节点 / 接口)</th>
+                  <th>状态</th>
+                  <th>对端 (节点 / 接口) 或类型</th>
+                  <th>两端 IPv4 / MTU</th>
+                  <th>上层归属依赖 (Master / 子接口)</th>
+                  <th style="width:175px;">操作</th>
+                </tr>
+              </thead>
+              <tbody id="vethCrudTableBody"></tbody>
+            </table>
+          </div>
+          <div class="edit-banner" id="vethEditBanner">
+            <span class="row">
+              ✏️ 修改连线/接口 <b id="vethEditOriginLabel"></b>：
+              <label>本端新名：</label><input type="text" id="vethEditNewA" style="width:105px;font-family:Consolas,monospace;padding:3px 6px;">
+              <span id="vethEditPeerSpan" class="row">
+                <label>对端新名：</label><input type="text" id="vethEditNewB" style="width:105px;font-family:Consolas,monospace;padding:3px 6px;">
+              </span>
+              <label>MTU：</label><input type="number" id="vethEditMtu" value="1500" min="576" max="9216" style="width:76px;padding:3px 6px;">
+              <label>状态：</label>
+              <select id="vethEditState" style="padding:3px 6px;">
+                <option value="">保持不变</option>
+                <option value="up">设为 UP</option>
+                <option value="down">设为 DOWN</option>
+              </select>
+            </span>
+            <span class="row">
+              <button id="vethSaveEditBtn" class="primary">保存修改</button>
+              <button id="vethCancelEditBtn">取消</button>
+            </span>
+          </div>
           <div class="row" style="margin-bottom:8px;">
             <label>拉虚拟网线 (veth pair)：</label>
             <select id="vethScopeA"></select>
@@ -790,7 +843,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
             <button id="createVethBtn" class="primary">+ 创建连线</button>
           </div>
           <div class="row">
-            <label>删除单个虚拟接口（veth / bridge / team）：</label>
+            <label>快捷删口（veth / bridge / team）：</label>
             <select id="delIfScope"></select>
             <select id="delIfName"></select>
             <button id="deleteIfBtn" class="danger">删除该接口</button>
@@ -799,6 +852,29 @@ INDEX_HTML = r"""<!DOCTYPE html>
 
         <!-- Tab 3: IP 与三层静态路由 (支持 ECMP 多路径) -->
         <div class="btab-pane" id="btab-ip">
+          <div class="row" style="justify-content:space-between;margin-bottom:5px;">
+            <span style="font-size:12px;font-weight:700;color:var(--navy);">📋 已配置接口 IPv4 与 三层/ECMP 路由总览表（可点击行右侧直接修改或删除）</span>
+            <label><input type="checkbox" id="ipTableAllScopesChk" checked> 显示全部节点（取消勾选则仅看下方当前选中空间）</label>
+          </div>
+          <div class="res-table-wrap" style="max-height:210px;">
+            <table class="res-table">
+              <thead>
+                <tr>
+                  <th>类别</th>
+                  <th>所属节点</th>
+                  <th>接口 / 目的网段</th>
+                  <th>地址明细 / 下一跳 (含 ECMP 多路径)</th>
+                  <th>状态 / 协议来源</th>
+                  <th style="width:140px;">操作</th>
+                </tr>
+              </thead>
+              <tbody id="ipRouteCrudTableBody"></tbody>
+            </table>
+          </div>
+          <div class="edit-banner" id="ipRouteEditBanner">
+            <span id="ipRouteEditLabel">✏️ 正在修改条目...</span>
+            <button id="ipRouteCancelEditBtn">退出修改模式</button>
+          </div>
           <div class="row" style="margin-bottom:8px;">
             <label>目标接口(含 lo)：</label>
             <select id="ipScopeSel"></select>
@@ -820,11 +896,31 @@ INDEX_HTML = r"""<!DOCTYPE html>
             <input type="text" id="rtTableInput" placeholder="默认 main" style="width:76px;font-family:Consolas,monospace;">
             <button id="rtAddBtn" class="teal">+ 添加/更新路由</button>
           </div>
-          <div class="route-list" id="routeListBox"></div>
+          <div class="route-list" id="routeListBox" style="display:none;"></div>
         </div>
 
         <!-- Tab 4: 组装 LAG / 网桥 -->
         <div class="btab-pane" id="btab-lag">
+          <div class="res-table-wrap">
+            <table class="res-table">
+              <thead>
+                <tr>
+                  <th>所在节点</th>
+                  <th>聚合口 / 网桥名</th>
+                  <th>类型</th>
+                  <th>状态</th>
+                  <th>当前绑定成员口</th>
+                  <th>IPv4 / 上层依赖 (Master/子接口)</th>
+                  <th style="width:160px;">操作</th>
+                </tr>
+              </thead>
+              <tbody id="aggCrudTableBody"></tbody>
+            </table>
+          </div>
+          <div class="edit-banner" id="aggEditBanner">
+            <span>✏️ 正在修改 <b id="aggEditTargetLabel"></b>（在下方勾选/取消成员口或改 IP 后点击保存修改）</span>
+            <button id="aggCancelEditBtn">取消修改（切回新建）</button>
+          </div>
           <div class="row" style="margin-bottom:8px;">
             <label>所在空间：</label>
             <select id="aggScopeSel"></select>
@@ -833,7 +929,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
               <option value="lag">LACP 聚合口 (teamd)</option>
               <option value="bridge">二层交换网桥 (Linux Bridge)</option>
             </select>
-            <label>新接口名：</label>
+            <label>接口名：</label>
             <input type="text" id="aggNameInput" value="PortChannel0001" style="width:145px;font-family:Consolas,monospace;">
             <span id="lacpExtraFields" class="row">
               <label>lacp_key：</label>
@@ -844,7 +940,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
             <button id="createAggBtn" class="primary">⚡ 一键创建组装</button>
           </div>
           <div class="row">
-            <label>勾选要加入的成员口：</label>
+            <label>勾选成员口：</label>
             <div class="chk-pills" id="aggMembersBox"></div>
           </div>
         </div>
@@ -1033,8 +1129,30 @@ INDEX_HTML = r"""<!DOCTYPE html>
             <button id="runPingBtn" class="teal">🏓 发送 Ping (3包)</button>
           </div>
         </div>
+      </div>
 
-        <div class="cmd-echo" id="cmdEchoBox"></div>
+      <!-- 统一依赖关系告警与错误提示栏 (常驻可见，任何删除/修改报错直接在此返回给用户) -->
+      <div class="topo-err-box" id="topoErrBox">
+        <div class="topo-err-head">
+          <span id="topoErrTitle">⚠️ 操作被拦截 / 存在依赖关系</span>
+          <span class="row">
+            <button id="topoErrForceBtn" class="danger" style="display:none;">⚠️ 已知晓依赖，强制连带执行</button>
+            <button id="topoErrCloseBtn" class="mini-btn">× 关闭提示</button>
+          </span>
+        </div>
+        <div class="topo-err-body" id="topoErrBody"></div>
+      </div>
+
+      <!-- 统一底层执行命令回显栏 (放在 builderWrap 外层，创建/加载模板也始终可见) -->
+      <div class="cmd-echo-wrap" id="cmdEchoWrap">
+        <div class="cmd-echo-head">
+          <span id="cmdEchoTitle">💻 执行命令回显</span>
+          <span class="row">
+            <button id="copyCmdEchoBtn" class="mini-btn" style="background:#1e3a5f;color:#e2e8f0;border-color:#3b82f6;">📋 复制命令</button>
+            <button id="hideCmdEchoBtn" class="mini-btn" style="background:#1e3a5f;color:#94a3b8;border-color:#334155;">收起</button>
+          </span>
+        </div>
+        <pre class="cmd-echo" id="cmdEchoBox"></pre>
       </div>
     </section>
 
@@ -1427,15 +1545,20 @@ INDEX_HTML = r"""<!DOCTYPE html>
         body: JSON.stringify({ template: "lab_a" })
       });
       const data = await resp.json();
-      if (!data.ok) alert("构建失败: " + (data.error || ""));
+      if (!data.ok) {
+        showTopoError("构建实验 A 模板失败", data.error || "未知错误");
+        return;
+      }
+      hideTopoError();
       nodePositions = {};
       localStorage.removeItem(POS_STORAGE_KEY);
+      showCmdEcho("✅ 已创建【实验 A 双线 LACP 拓扑】（底层执行命令明细）", data.cmds || data.output);
       await refreshEnvironment();
       await fetchTopology();
       document.getElementById("tplSelect").value = "lab_a_multi";
       applyTemplate("lab_a_multi");
     } catch (err) {
-      alert("请求失败: " + err);
+      showTopoError("请求失败", String(err));
     } finally {
       btn.disabled = false;
       btn.textContent = "重建实验A拓扑";
@@ -1453,8 +1576,11 @@ INDEX_HTML = r"""<!DOCTYPE html>
         body: JSON.stringify({ template: "l2_dc_vlan" })
       });
       const data = await resp.json();
-      if (!data.ok) alert("构建失败: " + (data.error || ""));
-      // 为 6 节点二层数据中心拓扑设置清晰的三列对称默认坐标 (左主机 -> 中间两台交换机 -> 右主机)
+      if (!data.ok) {
+        showTopoError("搭建二层 VLAN 模板失败", data.error || "未知错误");
+        return;
+      }
+      hideTopoError();
       nodePositions = {
         "netns:h1":  { x: 24,  y: 20 },
         "netns:h2":  { x: 24,  y: 155 },
@@ -1464,12 +1590,13 @@ INDEX_HTML = r"""<!DOCTYPE html>
         "netns:h4":  { x: 1045, y: 155 }
       };
       savePositions();
+      showCmdEcho("✅ 已创建【二层双交换机 LACP Trunk + VLAN 10/20 拓扑】（底层执行命令明细）", data.cmds || data.output);
       await refreshEnvironment();
       await fetchTopology();
       document.getElementById("tplSelect").value = "l2_dc_vlan";
       applyTemplate("l2_dc_vlan");
     } catch (err) {
-      alert("请求失败: " + err);
+      showTopoError("请求失败", String(err));
     } finally {
       btn.disabled = false;
       btn.textContent = "⚡ 一键搭建二层VLAN拓扑";
@@ -1838,12 +1965,62 @@ INDEX_HTML = r"""<!DOCTYPE html>
     renderTopologySvg();
   }
 
+  let pendingForceAction = null;
+  let lastCrudSig = "";
+
   function showCmdEcho(title, cmdsOrText) {
+    const wrap = document.getElementById("cmdEchoWrap");
+    const headTitle = document.getElementById("cmdEchoTitle");
     const box = document.getElementById("cmdEchoBox");
-    box.style.display = "block";
-    const body = Array.isArray(cmdsOrText) ? cmdsOrText.map(c => "$ " + c).join("\n") : String(cmdsOrText);
-    box.textContent = `【${title}】\n${body}`;
+    wrap.style.display = "block";
+    headTitle.textContent = `💻 ${title}`;
+    const body = Array.isArray(cmdsOrText)
+      ? cmdsOrText.map(c => String(c).startsWith("#") ? c : "$ " + c).join("\n")
+      : String(cmdsOrText || "");
+    box.textContent = body;
   }
+
+  document.getElementById("hideCmdEchoBtn").addEventListener("click", () => {
+    document.getElementById("cmdEchoWrap").style.display = "none";
+  });
+  document.getElementById("copyCmdEchoBtn").addEventListener("click", async (e) => {
+    const txt = document.getElementById("cmdEchoBox").textContent || "";
+    try {
+      await navigator.clipboard.writeText(txt.replace(/^\$ /gm, ""));
+      const old = e.target.textContent;
+      e.target.textContent = "✅ 已复制";
+      setTimeout(() => { e.target.textContent = old; }, 1200);
+    } catch (_) {}
+  });
+
+  function hideTopoError() {
+    document.getElementById("topoErrBox").style.display = "none";
+    pendingForceAction = null;
+  }
+
+  function showTopoError(title, msg, forceCallback = null) {
+    const box = document.getElementById("topoErrBox");
+    document.getElementById("topoErrTitle").textContent = `⚠️ ${title}`;
+    document.getElementById("topoErrBody").textContent = msg;
+    const fBtn = document.getElementById("topoErrForceBtn");
+    if (forceCallback) {
+      pendingForceAction = forceCallback;
+      fBtn.style.display = "inline-block";
+    } else {
+      pendingForceAction = null;
+      fBtn.style.display = "none";
+    }
+    box.style.display = "block";
+    box.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+
+  document.getElementById("topoErrCloseBtn").addEventListener("click", hideTopoError);
+  document.getElementById("topoErrForceBtn").addEventListener("click", async () => {
+    if (!pendingForceAction) return;
+    const fn = pendingForceAction;
+    hideTopoError();
+    await fn();
+  });
 
   async function postJson(url, payload) {
     const resp = await fetch(url, {
@@ -1852,8 +2029,30 @@ INDEX_HTML = r"""<!DOCTYPE html>
       body: JSON.stringify(payload)
     });
     const data = await resp.json();
-    if (!data.ok) throw new Error(data.error || "操作失败");
+    if (!data.ok) {
+      const err = new Error(data.error || "操作失败");
+      err.apiData = data;
+      throw err;
+    }
     return data;
+  }
+
+  async function runTopoMutation(title, url, payload, onSuccessExtra = null) {
+    try {
+      const res = await postJson(url, payload);
+      hideTopoError();
+      await afterTopoChange(title, res);
+      if (onSuccessExtra) await onSuccessExtra(res);
+      return true;
+    } catch (err) {
+      const d = err.apiData || {};
+      const errHeader = d.has_dependency ? `${title} — 检测到依赖关系冲突` : `${title} — 执行报错`;
+      const forceCb = d.can_force
+        ? async () => { await runTopoMutation(title + " (强制级联执行)", url, { ...payload, force: true }, onSuccessExtra); }
+        : null;
+      showTopoError(errHeader, err.message, forceCb);
+      return false;
+    }
   }
 
   async function fetchTopology() {
@@ -1877,6 +2076,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
       topoData = data;
       renderTopologySvg();
       syncBuilderDropdowns();
+      renderCrudTables();
     } catch (_) {}
   }
 
@@ -2361,17 +2561,17 @@ INDEX_HTML = r"""<!DOCTYPE html>
     if (ifs.some(i => i.ifname === prev)) ifaceSelEl.value = prev;
   }
 
-  function renderAggMemberCheckboxes() {
+  function renderAggMemberCheckboxes(overrideCheckedSet = null) {
     const sc = document.getElementById("aggScopeSel").value;
     const node = topoData.nodes.find(n => n.id === sc);
     const box = document.getElementById("aggMembersBox");
     if (!node) { box.innerHTML = ""; return; }
-    const candidates = node.ifaces.filter(i => i.kind !== "team" && i.kind !== "bridge");
+    const candidates = node.ifaces.filter(i => i.kind !== "team" && i.kind !== "bridge" && i.kind !== "loopback");
     if (!candidates.length) {
       box.innerHTML = `<span style="font-size:12px;color:#94a3b8;">该空间暂无可用成员网口（请先在步骤 2 拉 veth 连线）</span>`;
       return;
     }
-    const prevChecked = new Set([...box.querySelectorAll("input:checked")].map(c => c.value));
+    const prevChecked = overrideCheckedSet || new Set([...box.querySelectorAll("input:checked")].map(c => c.value));
     box.innerHTML = candidates.map(i => {
       const chk = prevChecked.has(i.ifname) ? "checked" : "";
       const mInfo = i.master ? ` [已属:${i.master}]` : "";
@@ -2486,7 +2686,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
     syncBuilderIfaceSelect(document.getElementById("ipScopeSel"), document.getElementById("ipIfaceSel"), true);
     renderRouteList();
   });
-  document.getElementById("aggScopeSel").addEventListener("change", renderAggMemberCheckboxes);
+  document.getElementById("aggScopeSel").addEventListener("change", () => renderAggMemberCheckboxes());
   document.getElementById("vlScopeSel").addEventListener("change", () => {
     syncVlanTabSelects();
     loadL2Tables();
@@ -2563,6 +2763,441 @@ INDEX_HTML = r"""<!DOCTYPE html>
     document.getElementById("aggNameInput").value = isLag ? "PortChannel0001" : "br0";
   });
 
+  // ==================== Tab 1~4 元素总览表格 + 修改/删除与依赖检查 ====================
+  let nsEditState = null;       // { oldName }
+  let vethEditState = null;     // { scopeA, ifA, scopeB, ifB }
+  let ipEditState = null;       // { scope, ifname, oldCidr }
+  let routeEditState = null;    // { scope, oldDst }
+  let aggEditState = null;      // { scope, kind, name }
+
+  function renderCrudTables() {
+    const showAllIp = document.getElementById("ipTableAllScopesChk").checked;
+    const curIpSc = document.getElementById("ipScopeSel").value;
+    const sig = JSON.stringify({
+      nodes: topoData.nodes.map(n => [n.id, n.frr, n.routes, n.ifaces.map(i => [i.ifname, i.kind, i.master, i.parent_link, i.carrier, i.admin_up, i.mtu, i.ips, i.vlan_summary])]),
+      links: topoData.links.map(l => [l.id, l.up]),
+      showAllIp,
+      curIpSc
+    });
+    if (sig === lastCrudSig) return;
+    lastCrudSig = sig;
+
+    renderNsCrudTable();
+    renderVethCrudTable();
+    renderIpRouteCrudTable();
+    renderAggCrudTable();
+  }
+
+  document.getElementById("ipTableAllScopesChk").addEventListener("change", () => { lastCrudSig = ""; renderCrudTables(); });
+  document.getElementById("ipScopeSel").addEventListener("change", () => { lastCrudSig = ""; renderCrudTables(); });
+
+  // --- 1. 节点总览表 (Tab 1) ---
+  function renderNsCrudTable() {
+    const tbody = document.getElementById("nsCrudTableBody");
+    if (!tbody) return;
+    const rows = topoData.nodes.map(n => {
+      const upCnt = n.ifaces.filter(i => i.carrier).length;
+      const ifNames = n.ifaces.slice(0, 4).map(i => i.ifname).join(", ") + (n.ifaces.length > 4 ? "..." : "");
+      const allIps = [];
+      n.ifaces.forEach(i => (i.ips || []).forEach(ip => allIps.push(`${i.ifname}:${ip}`)));
+      const ipTxt = allIps.length ? allIps.slice(0, 3).join(", ") + (allIps.length > 3 ? ` (+${allIps.length - 3})` : "") : "-";
+
+      const extLinks = topoData.links.filter(l => (l.a.node === n.id && l.b.node !== n.id) || (l.b.node === n.id && l.a.node !== n.id)).length;
+      const lags = n.ifaces.filter(i => i.kind === "team").map(i => i.ifname);
+      const brs = n.ifaces.filter(i => i.kind === "bridge").map(i => i.ifname);
+      const frrOn = n.frr && (n.frr.zebra || n.frr.ospfd || n.frr.bgpd);
+      const depTags = [];
+      if (extLinks) depTags.push(`${extLinks}条跨节点线`);
+      if (lags.length) depTags.push(`LAG:${lags.join(",")}`);
+      if (brs.length) depTags.push(`网桥:${brs.join(",")}`);
+      if (frrOn) depTags.push("FRR路由进程");
+      const depHtml = depTags.length ? `<span style="color:#a15c07;">${escHtml(depTags.join(" · "))}</span>` : `<span style="color:#94a3b8;">无外部依赖</span>`;
+
+      const isNetns = n.type === "netns";
+      const actHtml = isNetns
+        ? `<button class="mini-btn" onclick="window.__startNsRename('${escHtml(n.name)}')">✏️改名</button> ` +
+          `<button class="mini-btn" onclick="window.__jumpToNodeIp('${escHtml(n.id)}')">➕配IP</button> ` +
+          `<button class="mini-btn danger" onclick="window.__delNsFromTable('${escHtml(n.name)}')">🗑️删除</button>`
+        : `<button class="mini-btn" onclick="window.__jumpToNodeIp('${escHtml(n.id)}')">➕配IP</button> <span style="color:#94a3b8;font-size:11px;">系统保护</span>`;
+
+      return `<tr>
+        <td><b>${escHtml(n.id)}</b></td>
+        <td>${escHtml(n.type)}</td>
+        <td>${n.ifaces.length}口 (${upCnt} UP) <span style="color:#64748b;">${escHtml(ifNames)}</span></td>
+        <td>${escHtml(ipTxt)}</td>
+        <td>${depHtml}</td>
+        <td>${actHtml}</td>
+      </tr>`;
+    });
+    tbody.innerHTML = rows.join("") || `<tr><td colspan="6" style="text-align:center;color:#94a3b8;">暂无节点</td></tr>`;
+  }
+
+  window.__jumpToNodeIp = (scope) => {
+    activateBuilderTab("ip");
+    const ipSc = document.getElementById("ipScopeSel");
+    if ([...ipSc.options].some(o => o.value === scope)) {
+      ipSc.value = scope;
+      syncBuilderIfaceSelect(ipSc, document.getElementById("ipIfaceSel"), true);
+      lastCrudSig = "";
+      renderCrudTables();
+    }
+  };
+
+  window.__startNsRename = (oldName) => {
+    nsEditState = { oldName };
+    document.getElementById("nsEditOldLabel").textContent = "netns:" + oldName;
+    const inp = document.getElementById("nsEditNewInput");
+    inp.value = oldName;
+    document.getElementById("nsEditBanner").style.display = "flex";
+    inp.focus();
+  };
+
+  document.getElementById("nsCancelRenameBtn").addEventListener("click", () => {
+    nsEditState = null;
+    document.getElementById("nsEditBanner").style.display = "none";
+  });
+
+  document.getElementById("nsSaveRenameBtn").addEventListener("click", async () => {
+    if (!nsEditState) return;
+    const newName = document.getElementById("nsEditNewInput").value.trim();
+    if (!newName) return alert("请输入新名称");
+    const oldId = "netns:" + nsEditState.oldName;
+    const newId = "netns:" + newName;
+    const ok = await runTopoMutation(
+      `重命名节点 ${oldId} -> ${newId}`,
+      "/api/topo/netns",
+      { action: "rename", name: nsEditState.oldName, new_name: newName },
+      () => {
+        if (nodePositions[oldId]) {
+          nodePositions[newId] = nodePositions[oldId];
+          delete nodePositions[oldId];
+          savePositions();
+        }
+        nsEditState = null;
+        document.getElementById("nsEditBanner").style.display = "none";
+      }
+    );
+    if (ok) renderTopologySvg();
+  });
+
+  window.__delNsFromTable = async (name) => {
+    await runTopoMutation(`删除节点 netns:${name}`, "/api/topo/netns", { action: "del", name });
+  };
+
+  // --- 2. 连线 (veth) 与独立接口表 (Tab 2) ---
+  function renderVethCrudTable() {
+    const tbody = document.getElementById("vethCrudTableBody");
+    if (!tbody) return;
+    const pairedSet = new Set();
+    const rows = [];
+
+    const findIfObj = (sc, ifn) => {
+      const nd = topoData.nodes.find(x => x.id === sc);
+      return nd ? nd.ifaces.find(i => i.ifname === ifn) : null;
+    };
+    const buildIfDep = (sc, ifObj) => {
+      if (!ifObj) return [];
+      const d = [];
+      if (ifObj.master) d.push(`${sc}/${ifObj.ifname}➔master:${ifObj.master}`);
+      const nd = topoData.nodes.find(x => x.id === sc);
+      if (nd) {
+        const subs = nd.ifaces.filter(x => x.parent_link === ifObj.ifname).map(x => x.ifname);
+        if (subs.length) d.push(`子接口:${subs.join(",")}`);
+      }
+      return d;
+    };
+
+    topoData.links.forEach(lk => {
+      pairedSet.add(`${lk.a.node}/${lk.a.ifname}`);
+      pairedSet.add(`${lk.b.node}/${lk.b.ifname}`);
+      const objA = findIfObj(lk.a.node, lk.a.ifname);
+      const objB = findIfObj(lk.b.node, lk.b.ifname);
+      const stHtml = lk.up ? `<span class="badge-up">UP</span>` : `<span class="badge-down">DOWN</span>`;
+      const ipA = (lk.a.ips || []).join(",") || "-";
+      const ipB = (lk.b.ips || []).join(",") || "-";
+      const mtu = objA ? objA.mtu : 1500;
+      const deps = [...buildIfDep(lk.a.node, objA), ...buildIfDep(lk.b.node, objB)];
+      const depHtml = deps.length ? `<span style="color:#a15c07;">${escHtml(deps.join(" · "))}</span>` : `<span style="color:#94a3b8;">无上层绑定</span>`;
+      const nextSt = lk.a.admin_up ? "down" : "up";
+
+      rows.push(`<tr>
+        <td><b>${escHtml(lk.a.node)}</b> / <code>${escHtml(lk.a.ifname)}</code></td>
+        <td>${stHtml}</td>
+        <td>⟷ <b>${escHtml(lk.b.node)}</b> / <code>${escHtml(lk.b.ifname)}</code></td>
+        <td>A:${escHtml(ipA)} | B:${escHtml(ipB)} <span style="color:#64748b;">(MTU ${mtu})</span></td>
+        <td>${depHtml}</td>
+        <td>
+          <button class="mini-btn" onclick="window.__toggleLinkQuick('${escHtml(lk.a.node)}','${escHtml(lk.a.ifname)}','${nextSt}')">${lk.a.admin_up ? '断线' : '恢复'}</button>
+          <button class="mini-btn" onclick="window.__startVethEdit('${escHtml(lk.a.node)}','${escHtml(lk.a.ifname)}','${escHtml(lk.b.node)}','${escHtml(lk.b.ifname)}',${mtu})">✏️修改</button>
+          <button class="mini-btn danger" onclick="window.__delIfaceFromTable('${escHtml(lk.a.node)}','${escHtml(lk.a.ifname)}')">🗑️删除</button>
+        </td>
+      </tr>`);
+    });
+
+    // 补充展示未成对的独立虚拟接口 (如 vlan 子接口 / vxlan / dummy / vrf，排除 host eth0/docker0 与已在 Tab4 管理的 bridge/team)
+    topoData.nodes.forEach(n => {
+      n.ifaces.forEach(i => {
+        if (pairedSet.has(`${n.id}/${i.ifname}`)) return;
+        if (i.kind === "bridge" || i.kind === "team" || i.kind === "loopback") return;
+        if (n.id === "host" && (i.ifname === "eth0" || i.ifname === "docker0")) return;
+        const stHtml = i.carrier ? `<span class="badge-up">UP</span>` : `<span class="badge-down">DOWN</span>`;
+        const deps = buildIfDep(n.id, i);
+        const depHtml = deps.length ? `<span style="color:#a15c07;">${escHtml(deps.join(" · "))}</span>` : `<span style="color:#94a3b8;">独立接口</span>`;
+        rows.push(`<tr>
+          <td><b>${escHtml(n.id)}</b> / <code>${escHtml(i.ifname)}</code></td>
+          <td>${stHtml}</td>
+          <td><span style="color:#64748b;">[${escHtml(i.kind)}] ${escHtml(i.vlan_summary || "")}</span></td>
+          <td>${escHtml((i.ips || []).join(",") || "-")} <span style="color:#64748b;">(MTU ${i.mtu})</span></td>
+          <td>${depHtml}</td>
+          <td>
+            <button class="mini-btn" onclick="window.__startVethEdit('${escHtml(n.id)}','${escHtml(i.ifname)}','','',${i.mtu})">✏️修改</button>
+            <button class="mini-btn danger" onclick="window.__delIfaceFromTable('${escHtml(n.id)}','${escHtml(i.ifname)}')">🗑️删除</button>
+          </td>
+        </tr>`);
+      });
+    });
+
+    tbody.innerHTML = rows.join("") || `<tr><td colspan="6" style="text-align:center;color:#94a3b8;">暂无自定义虚拟连线</td></tr>`;
+  }
+
+  window.__toggleLinkQuick = async (scope, ifname, state) => {
+    await runTopoMutation(`链路控制 ${scope}/${ifname} -> ${state.toUpperCase()}`, "/api/link", { scope, ifname, state });
+  };
+
+  window.__startVethEdit = (scopeA, ifA, scopeB, ifB, mtu) => {
+    vethEditState = { scopeA, ifA, scopeB, ifB };
+    document.getElementById("vethEditOriginLabel").textContent = scopeB ? `${scopeA}/${ifA} ⟷ ${scopeB}/${ifB}` : `${scopeA}/${ifA}`;
+    document.getElementById("vethEditNewA").value = ifA;
+    const peerSpan = document.getElementById("vethEditPeerSpan");
+    if (scopeB && ifB) {
+      peerSpan.style.display = "inline-flex";
+      document.getElementById("vethEditNewB").value = ifB;
+    } else {
+      peerSpan.style.display = "none";
+      document.getElementById("vethEditNewB").value = "";
+    }
+    document.getElementById("vethEditMtu").value = mtu || 1500;
+    document.getElementById("vethEditState").value = "";
+    document.getElementById("vethEditBanner").style.display = "flex";
+  };
+
+  document.getElementById("vethCancelEditBtn").addEventListener("click", () => {
+    vethEditState = null;
+    document.getElementById("vethEditBanner").style.display = "none";
+  });
+
+  document.getElementById("vethSaveEditBtn").addEventListener("click", async () => {
+    if (!vethEditState) return;
+    const ok = await runTopoMutation(
+      `修改连线/接口 ${vethEditState.scopeA}/${vethEditState.ifA}`,
+      "/api/topo/iface/update",
+      {
+        scope: vethEditState.scopeA,
+        ifname: vethEditState.ifA,
+        new_name: document.getElementById("vethEditNewA").value.trim(),
+        peer_scope: vethEditState.scopeB || "",
+        peer_ifname: vethEditState.ifB || "",
+        peer_new_name: document.getElementById("vethEditNewB").value.trim(),
+        mtu: parseInt(document.getElementById("vethEditMtu").value || "1500", 10),
+        admin_state: document.getElementById("vethEditState").value
+      },
+      () => {
+        vethEditState = null;
+        document.getElementById("vethEditBanner").style.display = "none";
+      }
+    );
+    if (ok) renderTopologySvg();
+  });
+
+  window.__delIfaceFromTable = async (scope, ifname) => {
+    await runTopoMutation(`删除接口 ${scope}/${ifname}`, "/api/topo/iface/del", { scope, ifname });
+  };
+
+  // --- 3. IP 与三层/ECMP 路由明细表 (Tab 3) ---
+  function renderIpRouteCrudTable() {
+    const tbody = document.getElementById("ipRouteCrudTableBody");
+    if (!tbody) return;
+    const showAll = document.getElementById("ipTableAllScopesChk").checked;
+    const curSc = document.getElementById("ipScopeSel").value;
+    const targetNodes = showAll ? topoData.nodes : topoData.nodes.filter(n => n.id === curSc);
+    const rows = [];
+
+    // A. 接口 IPv4 条目
+    targetNodes.forEach(n => {
+      if (showAll && n.id === "host" && topoData.nodes.length > 1) {
+        // 避免无实验连线的本机网卡刷屏，仅当选中 host 或有非 eth0/docker0 口时展示
+      }
+      n.ifaces.forEach(i => {
+        (i.ips || []).forEach(cidr => {
+          const stHtml = i.carrier ? `<span class="badge-up">UP</span>` : `<span class="badge-down">DOWN</span>`;
+          const protect = (n.id === "host" && (i.ifname === "eth0" || i.ifname === "docker0"));
+          const actHtml = protect
+            ? `<span style="color:#94a3b8;font-size:11px;">宿主机保护</span>`
+            : `<button class="mini-btn" onclick="window.__startIpEdit('${escHtml(n.id)}','${escHtml(i.ifname)}','${escHtml(cidr)}')">✏️修改</button> ` +
+              `<button class="mini-btn danger" onclick="window.__delSingleIp('${escHtml(n.id)}','${escHtml(i.ifname)}','${escHtml(cidr)}')">🗑️删除</button>`;
+          rows.push(`<tr>
+            <td><span style="color:#1f6feb;font-weight:700;">接口 IP</span></td>
+            <td><b>${escHtml(n.id)}</b></td>
+            <td><code>${escHtml(i.ifname)}</code> ${i.vlan_summary ? `<span style="color:#64748b;">[${escHtml(i.vlan_summary)}]</span>` : ""}</td>
+            <td><b>${escHtml(cidr)}</b></td>
+            <td>${stHtml}</td>
+            <td>${actHtml}</td>
+          </tr>`);
+        });
+      });
+    });
+
+    // B. 路由与 ECMP 多路径条目
+    targetNodes.forEach(n => {
+      if (showAll && n.id === "host" && topoData.nodes.length > 1) return;
+      (n.routes || []).forEach(r => {
+        const nhs = r.nexthops || [];
+        let nhTxt = "";
+        let viaJoin = "";
+        if (nhs.length > 0) {
+          nhTxt = `<b style="color:#0e7c66;">ECMP×${nhs.length}</b>: ` + nhs.map(h => `${h.gateway ? "via " + escHtml(h.gateway) : ""}${h.dev ? "@" + escHtml(h.dev) : ""}`).join(" | ");
+          viaJoin = nhs.map(h => h.gateway).filter(Boolean).join(", ");
+        } else {
+          nhTxt = escHtml((r.gateway ? `via ${r.gateway} ` : "直连网段 ") + (r.dev ? `dev ${r.dev}` : ""));
+          viaJoin = r.gateway || "";
+        }
+        const protoColor = r.type === "bgp" ? "#7048e8" : (r.type === "ospf" ? "#d9480f" : (r.type === "static" ? "#0e7c66" : "#64748b"));
+        const typeLabel = nhs.length > 1 && r.type === "static" ? "ECMP静态" : r.type.toUpperCase();
+
+        rows.push(`<tr>
+          <td><span style="color:#0e7c66;font-weight:700;">三层路由</span></td>
+          <td><b>${escHtml(n.id)}</b></td>
+          <td><b>${escHtml(r.dst)}</b></td>
+          <td>${nhTxt}</td>
+          <td><b style="color:${protoColor};">[${escHtml(typeLabel)}]</b></td>
+          <td>
+            <button class="mini-btn" onclick="window.__startRouteEdit('${escHtml(n.id)}','${escHtml(r.dst)}','${escHtml(viaJoin)}','${escHtml(r.dev || '')}','${escHtml(r.type)}')">✏️修改</button>
+            <button class="mini-btn danger" onclick="window.__delRoute('${escHtml(n.id)}','${escHtml(r.dst)}','${escHtml(r.type)}','${escHtml(r.dev || '')}')">🗑️删除</button>
+          </td>
+        </tr>`);
+      });
+    });
+
+    tbody.innerHTML = rows.join("") || `<tr><td colspan="6" style="text-align:center;color:#94a3b8;">当前节点暂无已配置的 IPv4 地址或路由</td></tr>`;
+  }
+
+  function exitIpRouteEditMode() {
+    ipEditState = null;
+    routeEditState = null;
+    document.getElementById("ipRouteEditBanner").style.display = "none";
+    document.getElementById("ipReplaceBtn").textContent = "设置覆盖 (replace)";
+    document.getElementById("rtAddBtn").textContent = "+ 添加/更新路由";
+  }
+  document.getElementById("ipRouteCancelEditBtn").addEventListener("click", exitIpRouteEditMode);
+
+  window.__startIpEdit = (scope, ifname, oldCidr) => {
+    routeEditState = null;
+    ipEditState = { scope, ifname, oldCidr };
+    const ipSc = document.getElementById("ipScopeSel");
+    const ipIf = document.getElementById("ipIfaceSel");
+    ipSc.value = scope;
+    syncBuilderIfaceSelect(ipSc, ipIf, true);
+    ipIf.value = ifname;
+    const inp = document.getElementById("ipCidrInput");
+    inp.value = oldCidr;
+    document.getElementById("ipReplaceBtn").textContent = "💾 保存修改 IP";
+    document.getElementById("ipRouteEditLabel").textContent = `✏️ 正在修改接口地址 ${scope}/${ifname} (原地址 ${oldCidr}) — 修改下方 IPv4/掩码后点击「💾 保存修改 IP」`;
+    document.getElementById("ipRouteEditBanner").style.display = "flex";
+    inp.focus();
+  };
+
+  window.__delSingleIp = async (scope, ifname, cidr) => {
+    await runTopoMutation(`删除 IP ${scope}/${ifname} (${cidr})`, "/api/topo/ip", { scope, ifname, action: "del", cidr });
+  };
+
+  window.__startRouteEdit = (scope, dst, viaJoin, dev, rtype) => {
+    if (rtype === "connected") {
+      showTopoError(
+        "直连路由不支持直接修改",
+        `路由 ${dst} 是内核根据接口 ${dev} 上的 IPv4 地址自动生成的直连路由 (proto kernel)。\n如需更改该网段，请在同表的「接口 IP」行点击修改对应网口的 IP 地址。`
+      );
+      return;
+    }
+    ipEditState = null;
+    routeEditState = { scope, oldDst: dst };
+    document.getElementById("ipScopeSel").value = scope;
+    syncBuilderIfaceSelect(document.getElementById("ipScopeSel"), document.getElementById("ipIfaceSel"), true);
+    document.getElementById("rtDstInput").value = dst;
+    document.getElementById("rtViaInput").value = viaJoin;
+    document.getElementById("rtDevInput").value = viaJoin.includes(",") ? "" : dev;
+    document.getElementById("rtAddBtn").textContent = "💾 保存路由修改";
+    const dynTip = (rtype === "bgp" || rtype === "ospf") ? `（注：原路由为 ${rtype.toUpperCase()} 动态学习，保存后将添加更高优先级的静态路由覆盖）` : "";
+    document.getElementById("ipRouteEditLabel").textContent = `✏️ 正在修改 ${scope} 的路由 ${dst} ${dynTip}`;
+    document.getElementById("ipRouteEditBanner").style.display = "flex";
+    document.getElementById("rtViaInput").focus();
+  };
+
+  // --- 4. LACP LAG / 网桥总览表 (Tab 4) ---
+  function renderAggCrudTable() {
+    const tbody = document.getElementById("aggCrudTableBody");
+    if (!tbody) return;
+    const rows = [];
+    topoData.nodes.forEach(n => {
+      n.ifaces.filter(i => i.kind === "team" || i.kind === "bridge").forEach(agg => {
+        const members = n.ifaces.filter(m => m.master === agg.ifname).map(m => m.ifname);
+        const subs = n.ifaces.filter(s => s.parent_link === agg.ifname).map(s => s.ifname);
+        const stHtml = agg.carrier ? `<span class="badge-up">UP</span>` : `<span class="badge-down">DOWN</span>`;
+        const kLabel = agg.kind === "team" ? "🔗 LACP 聚合口" : "🌉 二层网桥";
+        const deps = [];
+        if (agg.ips && agg.ips.length) deps.push(`IP:${agg.ips.join(",")}`);
+        if (agg.master) deps.push(`上层归属:${agg.master}`);
+        if (agg.vlan_summary) deps.push(agg.vlan_summary);
+        if (subs.length) deps.push(`子接口:${subs.join(",")}`);
+
+        rows.push(`<tr>
+          <td><b>${escHtml(n.id)}</b></td>
+          <td><code><b>${escHtml(agg.ifname)}</b></code></td>
+          <td>${kLabel}</td>
+          <td>${stHtml}</td>
+          <td>${members.length ? escHtml(members.join(", ")) : '<span style="color:#94a3b8;">(无成员口)</span>'}</td>
+          <td>${deps.length ? `<span style="color:#a15c07;">${escHtml(deps.join(" · "))}</span>` : '<span style="color:#94a3b8;">无上层依赖</span>'}</td>
+          <td>
+            <button class="mini-btn" onclick="window.__startAggEdit('${escHtml(n.id)}','${agg.kind === 'team' ? 'lag' : 'bridge'}','${escHtml(agg.ifname)}','${escHtml((agg.ips || [])[0] || '')}')">✏️修改</button>
+            <button class="mini-btn danger" onclick="window.__delIfaceFromTable('${escHtml(n.id)}','${escHtml(agg.ifname)}')">🗑️删除</button>
+          </td>
+        </tr>`);
+      });
+    });
+    tbody.innerHTML = rows.join("") || `<tr><td colspan="7" style="text-align:center;color:#94a3b8;">当前暂无 LACP 聚合口或交换网桥</td></tr>`;
+  }
+
+  function exitAggEditMode() {
+    aggEditState = null;
+    document.getElementById("aggEditBanner").style.display = "none";
+    document.getElementById("aggNameInput").disabled = false;
+    document.getElementById("aggKindSel").disabled = false;
+    document.getElementById("aggScopeSel").disabled = false;
+    document.getElementById("createAggBtn").textContent = "⚡ 一键创建组装";
+  }
+  document.getElementById("aggCancelEditBtn").addEventListener("click", exitAggEditMode);
+
+  window.__startAggEdit = (scope, kind, name, cidr) => {
+    aggEditState = { scope, kind, name };
+    const scSel = document.getElementById("aggScopeSel");
+    const kindSel = document.getElementById("aggKindSel");
+    scSel.value = scope;
+    kindSel.value = kind;
+    document.getElementById("lacpExtraFields").style.display = kind === "lag" ? "inline-flex" : "none";
+    document.getElementById("aggNameInput").value = name;
+    document.getElementById("aggCidrInput").value = cidr || "";
+    scSel.disabled = true;
+    kindSel.disabled = true;
+    document.getElementById("aggNameInput").disabled = true;
+
+    const node = topoData.nodes.find(n => n.id === scope);
+    const curMembers = new Set(node ? node.ifaces.filter(i => i.master === name).map(i => i.ifname) : []);
+    renderAggMemberCheckboxes(curMembers);
+
+    document.getElementById("aggEditTargetLabel").textContent = `${scope}/${name} (${kind === 'lag' ? 'LACP LAG' : 'Bridge'})`;
+    document.getElementById("aggEditBanner").style.display = "flex";
+    document.getElementById("createAggBtn").textContent = "💾 保存成员/IP修改";
+  };
+
   async function afterTopoChange(title, res) {
     if (res && res.cmds) showCmdEcho(title, res.cmds);
     await refreshEnvironment();
@@ -2575,43 +3210,32 @@ INDEX_HTML = r"""<!DOCTYPE html>
   document.getElementById("createNsBtn").addEventListener("click", async () => {
     const name = document.getElementById("newNsName").value.trim();
     if (!name) return alert("请输入新命名空间名称");
-    try {
-      const res = await postJson("/api/topo/netns", { action: "add", name });
+    await runTopoMutation(`创建节点 netns:${name}`, "/api/topo/netns", { action: "add", name }, () => {
       document.getElementById("newNsName").value = "";
-      await afterTopoChange(`已创建 netns:${name}`, res);
-    } catch (e) { alert(e.message); }
+    });
   });
 
   document.getElementById("deleteNsBtn").addEventListener("click", async () => {
     const name = document.getElementById("delNsSel").value;
     if (!name) return;
-    try {
-      const res = await postJson("/api/topo/netns", { action: "del", name });
-      await afterTopoChange(`已删除 netns:${name}`, res);
-    } catch (e) { alert(e.message); }
+    await runTopoMutation(`删除节点 netns:${name}`, "/api/topo/netns", { action: "del", name });
   });
 
   document.getElementById("createVethBtn").addEventListener("click", async () => {
-    try {
-      const res = await postJson("/api/topo/veth", {
-        scope_a: document.getElementById("vethScopeA").value,
-        if_a: document.getElementById("vethIfA").value.trim(),
-        scope_b: document.getElementById("vethScopeB").value,
-        if_b: document.getElementById("vethIfB").value.trim(),
-        auto_up: document.getElementById("vethAutoUp").checked
-      });
-      await afterTopoChange("已创建 veth 连线", res);
-    } catch (e) { alert(e.message); }
+    await runTopoMutation("创建 veth 连线", "/api/topo/veth", {
+      scope_a: document.getElementById("vethScopeA").value,
+      if_a: document.getElementById("vethIfA").value.trim(),
+      scope_b: document.getElementById("vethScopeB").value,
+      if_b: document.getElementById("vethIfB").value.trim(),
+      auto_up: document.getElementById("vethAutoUp").checked
+    });
   });
 
   document.getElementById("deleteIfBtn").addEventListener("click", async () => {
     const scope = document.getElementById("delIfScope").value;
     const ifname = document.getElementById("delIfName").value;
     if (!ifname) return;
-    try {
-      const res = await postJson("/api/topo/iface/del", { scope, ifname });
-      await afterTopoChange(`已删除接口 ${scope}/${ifname}`, res);
-    } catch (e) { alert(e.message); }
+    await runTopoMutation(`删除接口 ${scope}/${ifname}`, "/api/topo/iface/del", { scope, ifname });
   });
 
   async function doIpAction(action) {
@@ -2619,43 +3243,59 @@ INDEX_HTML = r"""<!DOCTYPE html>
     const ifname = document.getElementById("ipIfaceSel").value;
     const cidr = document.getElementById("ipCidrInput").value.trim();
     if (!ifname) return alert("请选择接口");
-    try {
-      const res = await postJson("/api/topo/ip", { scope, ifname, action, cidr });
-      await afterTopoChange(`IP 配置 (${scope}/${ifname})`, res);
-    } catch (e) { alert(e.message); }
+    let finalAction = action;
+    let oldCidr = "";
+    if (action === "replace" && ipEditState && ipEditState.scope === scope && ipEditState.ifname === ifname) {
+      finalAction = "update";
+      oldCidr = ipEditState.oldCidr;
+    }
+    await runTopoMutation(
+      `IP 配置 (${scope}/${ifname})`,
+      "/api/topo/ip",
+      { scope, ifname, action: finalAction, cidr, old_cidr: oldCidr },
+      () => exitIpRouteEditMode()
+    );
   }
   document.getElementById("ipReplaceBtn").addEventListener("click", () => doIpAction("replace"));
   document.getElementById("ipAddBtn").addEventListener("click", () => doIpAction("add"));
   document.getElementById("ipFlushBtn").addEventListener("click", () => doIpAction("flush"));
 
   document.getElementById("rtAddBtn").addEventListener("click", async () => {
-    try {
-      const rawVia = document.getElementById("rtViaInput").value.trim();
-      const rawDev = document.getElementById("rtDevInput").value.trim();
-      const rawTbl = document.getElementById("rtTableInput").value.trim();
-      const viaParts = rawVia.split(/[,\s]+/).map(s => s.trim()).filter(Boolean);
-      const payload = {
-        scope: document.getElementById("ipScopeSel").value,
-        action: "replace",
-        dst: document.getElementById("rtDstInput").value.trim(),
-        table: rawTbl
-      };
-      if (viaParts.length > 1) {
-        payload.nexthops = viaParts.map(v => ({ via: v, dev: rawDev, weight: 1 }));
-      } else {
-        payload.via = viaParts[0] || "";
-        payload.dev = rawDev;
-      }
-      const res = await postJson("/api/topo/route", payload);
-      await afterTopoChange(viaParts.length > 1 ? `已配置 ECMP 等价多路径路由 (${viaParts.length} 下一跳)` : "已更新静态路由", res);
-    } catch (e) { alert(e.message); }
+    const scope = document.getElementById("ipScopeSel").value;
+    const rawVia = document.getElementById("rtViaInput").value.trim();
+    const rawDev = document.getElementById("rtDevInput").value.trim();
+    const rawTbl = document.getElementById("rtTableInput").value.trim();
+    const viaParts = rawVia.split(/[,\s]+/).map(s => s.trim()).filter(Boolean);
+    const isUpdate = routeEditState && routeEditState.scope === scope;
+    const payload = {
+      scope,
+      action: isUpdate ? "update" : "replace",
+      old_dst: isUpdate ? routeEditState.oldDst : "",
+      dst: document.getElementById("rtDstInput").value.trim(),
+      table: rawTbl
+    };
+    if (viaParts.length > 1) {
+      payload.nexthops = viaParts.map(v => ({ via: v, dev: rawDev, weight: 1 }));
+    } else {
+      payload.via = viaParts[0] || "";
+      payload.dev = rawDev;
+    }
+    await runTopoMutation(
+      viaParts.length > 1 ? `配置 ECMP 等价多路径路由 (${viaParts.length} 下一跳)` : "配置三层路由",
+      "/api/topo/route",
+      payload,
+      () => exitIpRouteEditMode()
+    );
   });
 
-  window.__delRoute = async (scope, dst) => {
-    try {
-      const res = await postJson("/api/topo/route", { scope, action: "del", dst });
-      await afterTopoChange(`已删除路由 ${dst}`, res);
-    } catch (e) { alert(e.message); }
+  window.__delRoute = async (scope, dst, rtype = "static", dev = "") => {
+    await runTopoMutation(`删除路由 ${scope}: ${dst}`, "/api/topo/route", {
+      scope,
+      action: "del",
+      dst,
+      dev,
+      route_type: rtype
+    });
   };
 
   document.getElementById("createAggBtn").addEventListener("click", async () => {
@@ -2663,17 +3303,24 @@ INDEX_HTML = r"""<!DOCTYPE html>
     const kind = document.getElementById("aggKindSel").value;
     const name = document.getElementById("aggNameInput").value.trim();
     const cidr = document.getElementById("aggCidrInput").value.trim();
+    const key = parseInt(document.getElementById("aggKeyInput").value || "1001", 10);
     const members = [...document.querySelectorAll("#aggMembersBox input:checked")].map(c => c.value);
-    try {
-      if (kind === "lag") {
-        const key = parseInt(document.getElementById("aggKeyInput").value || "1001", 10);
-        const res = await postJson("/api/topo/lag", { scope, lag_name: name, members, lacp_key: key, cidr });
-        await afterTopoChange(`已组装 LACP LAG ${scope}/${name}`, res);
-      } else {
-        const res = await postJson("/api/topo/bridge", { scope, br_name: name, members, cidr });
-        await afterTopoChange(`已创建网桥 ${scope}/${name}`, res);
-      }
-    } catch (e) { alert(e.message); }
+
+    if (aggEditState) {
+      await runTopoMutation(
+        `修改 ${scope}/${aggEditState.name} 成员与地址`,
+        "/api/topo/agg/update",
+        { scope: aggEditState.scope, kind: aggEditState.kind, name: aggEditState.name, members, lacp_key: key, cidr },
+        () => exitAggEditMode()
+      );
+      return;
+    }
+
+    if (kind === "lag") {
+      await runTopoMutation(`组装 LACP LAG ${scope}/${name}`, "/api/topo/lag", { scope, lag_name: name, members, lacp_key: key, cidr });
+    } else {
+      await runTopoMutation(`创建二层网桥 ${scope}/${name}`, "/api/topo/bridge", { scope, br_name: name, members, cidr });
+    }
   });
 
   document.getElementById("runPingBtn").addEventListener("click", async (e) => {
@@ -3132,11 +3779,12 @@ INDEX_HTML = r"""<!DOCTYPE html>
         ui_state: captureCurrentUiState()
       });
       await refreshSavedTemplates(res.id);
-      showCmdEcho(`✅ 已保存拓扑模板《${res.name}》`, `包含 ${res.node_count} 个节点、${res.link_count} 条连线及当前画布排版坐标。\n离线脚本文件已同步写入: ${res.sh_path}`);
+      const headerLine = `# 模板《${res.name}》(${res.node_count}节点 / ${res.link_count}连线) 已保存至: ${res.sh_path}`;
+      showCmdEcho(`✅ 已保存拓扑模板《${res.name}》（生成的重建命令明细）`, [headerLine, ...(res.cmds || [])]);
       lastLogSig = "";
       fetchLogs(true);
     } catch (err) {
-      alert("保存失败: " + err.message);
+      showTopoError("保存模板失败", err.message);
     } finally {
       btn.disabled = false;
       btn.textContent = "💾 保存模板";
@@ -3154,6 +3802,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
         clear_first: clearFirst,
         current_ui_state: captureCurrentUiState()
       });
+      hideTopoError();
       if (clearFirst) {
         document.getElementById("topoGroupSel").value = "all";
         nodePositions = {};
@@ -3165,11 +3814,11 @@ INDEX_HTML = r"""<!DOCTYPE html>
       if (!res.ui_state || !res.ui_state.nodePositions || !Object.keys(res.ui_state.nodePositions).length) {
         fitTopoToView(true);
       }
-      showCmdEcho(`✅ 已恢复拓扑模板《${res.name}》`, res.output || "恢复完成");
+      showCmdEcho(`✅ 已恢复拓扑模板《${res.name}》（底层执行创建命令明细）`, res.cmds || res.output || "恢复完成");
       lastLogSig = "";
       fetchLogs(true);
     } catch (err) {
-      alert("加载模板失败: " + err.message);
+      showTopoError("加载恢复模板失败", err.message);
     } finally {
       btn.disabled = false;
       btn.textContent = "🚀 加载恢复";
@@ -3345,7 +3994,12 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             elif parsed.path == "/api/topo/netns":
                 act = str(body.get("action", "add"))
                 nm = str(body.get("name", ""))
-                self._send_json(topo_builder.create_netns(nm) if act == "add" else topo_builder.delete_netns(nm))
+                if act == "add":
+                    self._send_json(topo_builder.create_netns(nm))
+                elif act == "rename":
+                    self._send_json(topo_builder.rename_netns(nm, str(body.get("new_name", ""))))
+                else:
+                    self._send_json(topo_builder.delete_netns(nm, force=bool(body.get("force", False))))
             elif parsed.path == "/api/topo/veth":
                 self._send_json(topo_builder.create_veth_link(
                     str(body.get("scope_a", "")),
@@ -3354,10 +4008,22 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     str(body.get("if_b", "")),
                     bool(body.get("auto_up", True)),
                 ))
+            elif parsed.path == "/api/topo/iface/update":
+                self._send_json(topo_builder.update_interface(
+                    str(body.get("scope", "")),
+                    str(body.get("ifname", "")),
+                    new_name=str(body.get("new_name", "")),
+                    mtu=int(body.get("mtu") or 0),
+                    admin_state=str(body.get("admin_state", "")),
+                    peer_scope=str(body.get("peer_scope", "")),
+                    peer_ifname=str(body.get("peer_ifname", "")),
+                    peer_new_name=str(body.get("peer_new_name", "")),
+                ))
             elif parsed.path == "/api/topo/iface/del":
                 self._send_json(topo_builder.delete_interface(
                     str(body.get("scope", "")),
                     str(body.get("ifname", "")),
+                    force=bool(body.get("force", False)),
                 ))
             elif parsed.path == "/api/topo/ip":
                 self._send_json(topo_builder.config_ip(
@@ -3365,6 +4031,8 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     str(body.get("ifname", "")),
                     str(body.get("action", "replace")),
                     str(body.get("cidr", "")),
+                    old_cidr=str(body.get("old_cidr", "")),
+                    force=bool(body.get("force", False)),
                 ))
             elif parsed.path == "/api/topo/route":
                 self._send_json(topo_builder.config_route(
@@ -3375,6 +4043,9 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     str(body.get("dev", "")),
                     table=str(body.get("table", "")),
                     nexthops=body.get("nexthops"),
+                    route_type=str(body.get("route_type", "static")),
+                    old_dst=str(body.get("old_dst", "")),
+                    force=bool(body.get("force", False)),
                 ))
             elif parsed.path == "/api/topo/lag":
                 self._send_json(topo_builder.create_lag_bond(
@@ -3389,6 +4060,15 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     str(body.get("scope", "")),
                     str(body.get("br_name", "")),
                     list(body.get("members", [])),
+                    cidr=str(body.get("cidr", "")),
+                ))
+            elif parsed.path == "/api/topo/agg/update":
+                self._send_json(topo_builder.update_agg_interface(
+                    str(body.get("scope", "")),
+                    str(body.get("kind", "")),
+                    str(body.get("name", "")),
+                    list(body.get("members", [])),
+                    lacp_key=int(body.get("lacp_key", 1001)),
                     cidr=str(body.get("cidr", "")),
                 ))
             elif parsed.path == "/api/topo/vlan/port":
@@ -3506,6 +4186,14 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 ))
             else:
                 self._send_json({"ok": False, "error": "未知接口"}, HTTPStatus.NOT_FOUND)
+        except topo_builder.DependencyError as de:
+            self._send_json({
+                "ok": False,
+                "error": str(de),
+                "has_dependency": True,
+                "can_force": de.can_force,
+                "deps": de.deps,
+            }, HTTPStatus.BAD_REQUEST)
         except Exception as e:
             self._send_json({"ok": False, "error": str(e)}, HTTPStatus.BAD_REQUEST)
 

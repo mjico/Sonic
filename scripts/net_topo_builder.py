@@ -4,6 +4,7 @@ Linux (WSL / netns / Docker) 实时拓扑自动发现与可视化网络搭建后
 仅依赖 Python3 标准库 + Linux iproute2 / teamd
 """
 
+import ipaddress
 import json
 import os
 import random
@@ -15,6 +16,15 @@ import syslog
 SAFE_NAME_RE = re.compile(r"^[a-zA-Z0-9_.:-]+$")
 SAFE_CIDR_RE = re.compile(r"^[0-9a-fA-F:.]+/[0-9]{1,3}$")
 SAFE_IP_RE = re.compile(r"^[0-9a-fA-F:.]+$")
+
+
+class DependencyError(ValueError):
+    """当删除或修改网络对象遇到上下游依赖关系时抛出，向前端返回详细依赖列表"""
+
+    def __init__(self, message: str, deps: list[str] | None = None, can_force: bool = True):
+        super().__init__(message)
+        self.deps = deps or []
+        self.can_force = can_force
 
 
 def _check_name(val: str, label: str = "名称") -> str:
@@ -434,11 +444,83 @@ def create_netns(name: str) -> dict:
     return {"ok": True, "cmds": cmds}
 
 
-def delete_netns(name: str) -> dict:
-    name = _check_name(name, "命名空间名")
+def rename_netns(old_name: str, new_name: str) -> dict:
+    old_name = _check_name(old_name, "原命名空间名")
+    new_name = _check_name(new_name, "新命名空间名")
+    if old_name == new_name:
+        return {"ok": True, "cmds": []}
+    if not os.path.exists(f"/var/run/netns/{old_name}"):
+        raise ValueError(f"原命名空间不存在: netns:{old_name}")
+    if os.path.exists(f"/var/run/netns/{new_name}"):
+        raise ValueError(f"目标名称已被占用: netns:{new_name}")
+
+    # 检查是否存在绑定了旧空间名路径的运行态守护进程 (FRR / teamd)
+    deps: list[str] = []
+    frr_st = _frr_daemons_state(old_name)
+    running_frr = [k for k, v in frr_st.items() if v]
+    if running_frr:
+        deps.append(f"正在运行 FRR 动态路由守护进程 ({', '.join(running_frr)})，其配置文件与控制 socket 绑定在 /var/run/frr/{old_name}")
+
+    topo = discover_topology()
+    node = next((n for n in topo["nodes"] if n["id"] == f"netns:{old_name}"), None)
+    if node:
+        lags = [i["ifname"] for i in node["ifaces"] if i["kind"] == "team"]
+        if lags:
+            deps.append(f"存在运行中的 LACP 聚合口 ({', '.join(lags)})，teamd 进程驻留于该命名空间")
+
+    if deps:
+        raise DependencyError(
+            f"无法重命名 netns:{old_name} ➔ netns:{new_name}，存在以下活跃依赖：\n• " + "\n• ".join(deps) + "\n请先停止对应 FRR 引擎或移除 LAG 聚合口后再重命名。",
+            deps=deps,
+            can_force=False,
+        )
+
     cmds: list[str] = []
-    emit_topo_log(f">>> [搭建网络] 删除命名空间 netns:{name}")
-    # 先安全清理该 netns 内的残留进程（如 teamd / frr）
+    emit_topo_log(f">>> [修改节点] 无损重命名 netns:{old_name} -> netns:{new_name}")
+    run_checked(["touch", f"/var/run/netns/{new_name}"], cmds)
+    try:
+        run_checked(["mount", "--bind", f"/var/run/netns/{old_name}", f"/var/run/netns/{new_name}"], cmds)
+        run_checked(["ip", "netns", "del", old_name], cmds)
+    except Exception:
+        subprocess.run(["rm", "-f", f"/var/run/netns/{new_name}"], capture_output=True)
+        raise
+    return {"ok": True, "cmds": cmds}
+
+
+def delete_netns(name: str, force: bool = False) -> dict:
+    name = _check_name(name, "命名空间名")
+    target_id = f"netns:{name}"
+
+    if not force:
+        topo = discover_topology()
+        deps: list[str] = []
+        for lk in topo["links"]:
+            if lk["a"]["node"] == target_id and lk["b"]["node"] != target_id:
+                deps.append(f"跨节点连线依赖：{lk['a']['ifname']} ⟷ {lk['b']['node']}/{lk['b']['ifname']}（删除本节点将连带销毁对端接口）")
+            elif lk["b"]["node"] == target_id and lk["a"]["node"] != target_id:
+                deps.append(f"跨节点连线依赖：{lk['b']['ifname']} ⟷ {lk['a']['node']}/{lk['a']['ifname']}（删除本节点将连带销毁对端接口）")
+        node = next((n for n in topo["nodes"] if n["id"] == target_id), None)
+        if node:
+            lags = [i["ifname"] for i in node["ifaces"] if i["kind"] == "team"]
+            if lags:
+                deps.append(f"包含运行中的 LACP 聚合口：{', '.join(lags)}")
+            brs = [i["ifname"] for i in node["ifaces"] if i["kind"] == "bridge"]
+            if brs:
+                deps.append(f"包含二层交换网桥：{', '.join(brs)}")
+        frr_st = _frr_daemons_state(name)
+        running_frr = [k for k, v in frr_st.items() if v]
+        if running_frr:
+            deps.append(f"正在运行 FRR 动态路由协议进程：{', '.join(running_frr)}")
+
+        if deps:
+            raise DependencyError(
+                f"节点 {target_id} 存在 {len(deps)} 项关联依赖，已拦截直接删除：\n• " + "\n• ".join(deps),
+                deps=deps,
+                can_force=True,
+            )
+
+    cmds: list[str] = []
+    emit_topo_log(f">>> [搭建网络] 删除命名空间 netns:{name} (force={force})")
     p = subprocess.run(["ip", "netns", "pids", name], capture_output=True, text=True, timeout=2)
     if p.returncode == 0 and p.stdout.strip():
         pids = [x.strip() for x in p.stdout.splitlines() if x.strip().isdigit()]
@@ -499,32 +581,277 @@ def create_veth_link(scope_a: str, if_a: str, scope_b: str, if_b: str, auto_up: 
     return {"ok": True, "cmds": cmds}
 
 
-def delete_interface(scope: str, ifname: str) -> dict:
+def _collect_iface_deps(topo: dict, scope: str, ifname: str) -> list[str]:
+    deps: list[str] = []
+    node = next((n for n in topo["nodes"] if n["id"] == scope), None)
+    if not node:
+        return deps
+    target = next((i for i in node["ifaces"] if i["ifname"] == ifname), None)
+    if not target:
+        return deps
+
+    if target.get("master"):
+        deps.append(f"{scope}/{ifname} 当前归属于上层主接口 {target['master']} ({target.get('slave_kind') or 'master'})")
+
+    sub_users = [i["ifname"] for i in node["ifaces"] if i.get("parent_link") == ifname]
+    if sub_users:
+        deps.append(f"{scope}/{ifname} 下挂载着子接口：{', '.join(sub_users)}")
+
+    member_users = [i["ifname"] for i in node["ifaces"] if i.get("master") == ifname]
+    if member_users:
+        deps.append(f"{scope}/{ifname} 当前绑定了下属成员口：{', '.join(member_users)}")
+
+    rt_users = []
+    for r in node.get("routes", []):
+        if r.get("type") == "static":
+            if r.get("dev") == ifname or any(nh.get("dev") == ifname for nh in (r.get("nexthops") or [])):
+                rt_users.append(r["dst"])
+    if rt_users:
+        deps.append(f"{scope}/{ifname} 被静态路由引用为出接口：{', '.join(rt_users)}")
+
+    return deps
+
+
+def update_interface(
+    scope: str,
+    ifname: str,
+    new_name: str = "",
+    mtu: int = 0,
+    admin_state: str = "",
+    peer_scope: str = "",
+    peer_ifname: str = "",
+    peer_new_name: str = "",
+) -> dict:
+    """支持在线修改单端或 veth 两端接口的名称、MTU 与 UP/DOWN 状态（含上层依赖检测）"""
+    scope_prefix(scope)
+    ifname = _check_name(ifname, "原接口名")
+    target_new = _check_name(new_name, "新接口名") if (new_name or "").strip() else ifname
+
+    topo = discover_topology()
+    deps: list[str] = []
+    if target_new != ifname:
+        if ifname == "lo":
+            raise DependencyError("不能重命名系统回环口 lo", deps=["lo 为内核保留回环接口"], can_force=False)
+        deps.extend(_collect_iface_deps(topo, scope, ifname))
+
+    p_target_new = ""
+    if peer_scope and peer_ifname:
+        scope_prefix(peer_scope)
+        peer_ifname = _check_name(peer_ifname, "对端原接口名")
+        p_target_new = _check_name(peer_new_name, "对端新接口名") if (peer_new_name or "").strip() else peer_ifname
+        if p_target_new != peer_ifname:
+            deps.extend(_collect_iface_deps(topo, peer_scope, peer_ifname))
+
+    if deps:
+        raise DependencyError(
+            "无法重命名接口，检测到上下游依赖冲突：\n• " + "\n• ".join(deps) + "\n请先从聚合口/网桥解绑或删除关联子接口后再改名。",
+            deps=deps,
+            can_force=False,
+        )
+
+    cmds: list[str] = []
+
+    def _apply_one(sc: str, old_if: str, new_if: str, m_val: int, st_val: str):
+        pfx = scope_prefix(sc)
+        node = next((n for n in topo["nodes"] if n["id"] == sc), None)
+        cur = next((i for i in (node["ifaces"] if node else []) if i["ifname"] == old_if), None)
+        was_up = bool(cur and cur.get("admin_up"))
+        final_if = old_if
+        if new_if and new_if != old_if:
+            if was_up:
+                run_checked(pfx + ["ip", "link", "set", "dev", old_if, "down"], cmds)
+            run_checked(pfx + ["ip", "link", "set", "dev", old_if, "name", new_if], cmds)
+            final_if = new_if
+            if was_up and st_val != "down":
+                run_checked(pfx + ["ip", "link", "set", "dev", final_if, "up"], cmds)
+        if m_val and int(m_val) > 0:
+            m_int = int(m_val)
+            if not (576 <= m_int <= 9216):
+                raise ValueError("MTU 必须在 576~9216 之间")
+            run_checked(pfx + ["ip", "link", "set", "dev", final_if, "mtu", str(m_int)], cmds)
+        if st_val in ("up", "down"):
+            run_checked(pfx + ["ip", "link", "set", "dev", final_if, st_val], cmds)
+
+    emit_topo_log(f">>> [修改接口] {scope}/{ifname} -> {target_new} (mtu={mtu or '-'}, state={admin_state or '-'})")
+    _apply_one(scope, ifname, target_new, mtu, admin_state)
+    if peer_scope and peer_ifname:
+        _apply_one(peer_scope, peer_ifname, p_target_new, mtu, admin_state)
+
+    return {"ok": True, "cmds": cmds or ["# 未发生属性变更"]}
+
+
+def delete_interface(scope: str, ifname: str, force: bool = False) -> dict:
     prefix = scope_prefix(scope)
     ifname = _check_name(ifname, "接口名")
     if ifname == "lo":
-        raise ValueError("不能删除回环口 lo")
+        raise DependencyError("不能删除系统回环口 lo", deps=["lo 为内核必需的回环接口"], can_force=False)
+    if scope == "host" and ifname in ("eth0", "docker0"):
+        raise DependencyError(f"保护拦截：禁止删除 WSL 宿主机核心网卡 host/{ifname}", deps=[f"host/{ifname} 为宿主机管理/容器网络核心接口"], can_force=False)
+
+    topo = discover_topology()
+    if not force:
+        deps = _collect_iface_deps(topo, scope, ifname)
+        # 若是 veth 连线，同时检查对端接口是否被对端节点的 LAG / Bridge / 子接口依赖！
+        for lk in topo["links"]:
+            if lk["a"]["node"] == scope and lk["a"]["ifname"] == ifname:
+                peer_deps = _collect_iface_deps(topo, lk["b"]["node"], lk["b"]["ifname"])
+                for pd in peer_deps:
+                    deps.append(f"对端连线依赖：{pd}（删除 veth 一端将同时销毁对端 {lk['b']['node']}/{lk['b']['ifname']}）")
+            elif lk["b"]["node"] == scope and lk["b"]["ifname"] == ifname:
+                peer_deps = _collect_iface_deps(topo, lk["a"]["node"], lk["a"]["ifname"])
+                for pd in peer_deps:
+                    deps.append(f"对端连线依赖：{pd}（删除 veth 一端将同时销毁对端 {lk['a']['node']}/{lk['a']['ifname']}）")
+
+        if deps:
+            raise DependencyError(
+                f"删除接口 {scope}/{ifname} 被拦截，检测到 {len(deps)} 项依赖关系：\n• " + "\n• ".join(deps),
+                deps=deps,
+                can_force=True,
+            )
+
     cmds: list[str] = []
-    emit_topo_log(f">>> [搭建网络] 删除接口 {scope}/{ifname}")
-    # 若是 teamd 管理的聚合口，先优雅终止对应 teamd 进程
+    emit_topo_log(f">>> [搭建网络] 删除接口 {scope}/{ifname} (force={force})")
+
+    # force=True 时优雅解除关联的子接口与 teamd 进程
+    node = next((n for n in topo["nodes"] if n["id"] == scope), None)
+    if node:
+        for sub in [i["ifname"] for i in node["ifaces"] if i.get("parent_link") == ifname]:
+            run_checked(prefix + ["ip", "link", "del", "dev", sub], cmds, ignore_err=True)
+        cur = next((i for i in node["ifaces"] if i["ifname"] == ifname), None)
+        if cur and cur.get("slave_kind") == "team" and cur.get("master"):
+            run_checked(prefix + ["teamdctl", cur["master"], "port", "remove", ifname], cmds, ignore_err=True)
+
     subprocess.run(prefix + ["teamd", "-k", "-t", ifname], capture_output=True, timeout=2)
     run_checked(prefix + ["ip", "link", "del", "dev", ifname], cmds)
     return {"ok": True, "cmds": cmds}
 
 
-def config_ip(scope: str, ifname: str, action: str, cidr: str = "") -> dict:
+def _check_ip_removal_deps(
+    scope: str,
+    ifname: str,
+    target_cidrs: list[str],
+    replacement_cidr: str = "",
+) -> list[str]:
+    deps: list[str] = []
+    if scope == "host" and ifname in ("eth0", "docker0"):
+        deps.append(f"host/{ifname} 为 WSL 宿主机主网卡，清空其 IP 会导致 WSL 断网")
+        return deps
+
+    topo = discover_topology()
+    node = next((n for n in topo["nodes"] if n["id"] == scope), None)
+    if not node:
+        return deps
+
+    new_net = None
+    new_ip_str = ""
+    if replacement_cidr:
+        try:
+            new_iface = ipaddress.ip_interface(replacement_cidr)
+            new_net = new_iface.network
+            new_ip_str = str(new_iface.ip)
+        except Exception:
+            pass
+
+    nets = []
+    ips_only = set()
+    for c in target_cidrs:
+        try:
+            iface_obj = ipaddress.ip_interface(c)
+            nets.append((c, iface_obj.network))
+            ips_only.add(str(iface_obj.ip))
+        except Exception:
+            pass
+
+    # 1. 检查静态路由 / ECMP 路由的下一跳网关是否落在该直连子网内（若新地址仍覆盖同子网则平滑保留）
+    for r in node.get("routes", []):
+        if r.get("type") != "static":
+            continue
+        gws = [r["gateway"]] if r.get("gateway") else []
+        gws.extend(nh["gateway"] for nh in (r.get("nexthops") or []) if nh.get("gateway"))
+        for gw in gws:
+            try:
+                gw_ip = ipaddress.ip_address(gw)
+                if new_net is not None and gw_ip in new_net:
+                    continue
+                for cidr_str, net_obj in nets:
+                    if gw_ip in net_obj:
+                        deps.append(f"静态/ECMP路由 {r['dst']} 的下一跳 via {gw} 依赖接口 {ifname} 的直连子网 {cidr_str}")
+            except Exception:
+                pass
+
+    # 2. 检查 VXLAN 隧道是否使用该地址作为本端 VTEP 源地址 (local_ip)
+    for it in node.get("ifaces", []):
+        if it.get("kind") == "vxlan" and it.get("vxlan_local") in ips_only and it.get("vxlan_local") != new_ip_str:
+            deps.append(f"VXLAN 隧道接口 {it['ifname']} (VNI {it.get('vlan_id')}) 依赖本端源地址 local {it['vxlan_local']}")
+
+    return deps
+
+
+def config_ip(
+    scope: str,
+    ifname: str,
+    action: str,
+    cidr: str = "",
+    old_cidr: str = "",
+    force: bool = False,
+) -> dict:
     prefix = scope_prefix(scope)
     ifname = _check_name(ifname, "接口名")
     cmds: list[str] = []
 
     if action == "flush":
+        if not force:
+            topo = discover_topology()
+            node = next((n for n in topo["nodes"] if n["id"] == scope), None)
+            cur = next((i for i in (node["ifaces"] if node else []) if i["ifname"] == ifname), None)
+            cur_ips = cur.get("ips", []) if cur else []
+            deps = _check_ip_removal_deps(scope, ifname, cur_ips)
+            if deps:
+                raise DependencyError(
+                    f"清空 {scope}/{ifname} 的 IP 被拦截，存在以下依赖：\n• " + "\n• ".join(deps),
+                    deps=deps,
+                    can_force=(not (scope == "host" and ifname in ("eth0", "docker0"))),
+                )
         emit_topo_log(f">>> [IP配置] 清空地址 {scope}/{ifname}")
         run_checked(prefix + ["ip", "-4", "addr", "flush", "dev", ifname], cmds)
         if ifname == "lo":
             run_checked(prefix + ["ip", "addr", "replace", "127.0.0.1/8", "dev", "lo"], cmds, ignore_err=True)
         return {"ok": True, "cmds": cmds}
 
+    if action == "del":
+        cidr = _check_cidr(cidr)
+        if not force:
+            deps = _check_ip_removal_deps(scope, ifname, [cidr])
+            if deps:
+                raise DependencyError(
+                    f"删除地址 {scope}/{ifname} ({cidr}) 被拦截，存在以下依赖：\n• " + "\n• ".join(deps),
+                    deps=deps,
+                    can_force=(not (scope == "host" and ifname in ("eth0", "docker0"))),
+                )
+        emit_topo_log(f">>> [IP配置] 删除地址 {scope}/{ifname} -= {cidr}")
+        run_checked(prefix + ["ip", "addr", "del", cidr, "dev", ifname], cmds)
+        return {"ok": True, "cmds": cmds}
+
     cidr = _check_cidr(cidr)
+    if action == "update" and (old_cidr or "").strip():
+        old_c = _check_cidr(old_cidr)
+        if old_c != cidr and not force:
+            deps = _check_ip_removal_deps(scope, ifname, [old_c], replacement_cidr=cidr)
+            if deps:
+                raise DependencyError(
+                    f"修改原地址 {old_c} ➔ {cidr} 时检测到路由/隧道依赖：\n• " + "\n• ".join(deps),
+                    deps=deps,
+                    can_force=True,
+                )
+        emit_topo_log(f">>> [IP配置] 修改地址 {scope}/{ifname}: {old_c} -> {cidr}")
+        # 开启 promote_secondaries 并先添加新地址再删旧地址，避免内核默认删除整个同子网次地址与静态路由
+        run_checked(prefix + ["sysctl", "-qw", f"net.ipv4.conf.{ifname}.promote_secondaries=1"], [], ignore_err=True)
+        run_checked(prefix + ["ip", "addr", "replace", cidr, "dev", ifname], cmds)
+        if old_c != cidr:
+            run_checked(prefix + ["ip", "addr", "del", old_c, "dev", ifname], cmds, ignore_err=True)
+        run_checked(prefix + ["ip", "link", "set", "dev", ifname, "up"], cmds, ignore_err=True)
+        return {"ok": True, "cmds": cmds}
+
     if action == "replace":
         emit_topo_log(f">>> [IP配置] 设置地址 {scope}/{ifname} = {cidr}")
         if ifname == "lo":
@@ -538,9 +865,6 @@ def config_ip(scope: str, ifname: str, action: str, cidr: str = "") -> dict:
         emit_topo_log(f">>> [IP配置] 添加地址 {scope}/{ifname} += {cidr}")
         run_checked(prefix + ["ip", "addr", "add", cidr, "dev", ifname], cmds)
         run_checked(prefix + ["ip", "link", "set", "dev", ifname, "up"], cmds, ignore_err=True)
-    elif action == "del":
-        emit_topo_log(f">>> [IP配置] 删除地址 {scope}/{ifname} -= {cidr}")
-        run_checked(prefix + ["ip", "addr", "del", cidr, "dev", ifname], cmds)
     else:
         raise ValueError(f"不支持的 IP 操作: {action}")
     return {"ok": True, "cmds": cmds}
@@ -554,6 +878,9 @@ def config_route(
     dev: str = "",
     table: str = "",
     nexthops: list[dict] | None = None,
+    route_type: str = "static",
+    old_dst: str = "",
+    force: bool = False,
 ) -> dict:
     prefix = scope_prefix(scope)
     dst = _check_cidr(dst)
@@ -563,10 +890,31 @@ def config_route(
         tval = _check_name(str(table).strip(), "路由表号/名")
         tbl_args = ["table", tval]
 
-    if action == "replace":
+    if action == "del":
+        if route_type == "connected":
+            raise DependencyError(
+                f"无法直接删除直连路由 {dst}：该路由由内核根据接口 {dev or ''} 上的 IPv4 地址自动生成 (proto kernel)。如需移除，请删除或修改对应网口的 IP 地址。",
+                deps=[f"内核直连路由依赖接口 {dev or '(对应网口)'} 的 IP 地址配置"],
+                can_force=False,
+            )
+        if route_type in ("bgp", "ospf", "isis", "rip") and not force:
+            raise DependencyError(
+                f"路由 {dst} 由动态路由协议 {route_type.upper()} (FRR) 自动学习维护。直接从内核删除后，路由守护进程仍可能重新下发；建议前往「6. OSPF/BGP 动态路由」调整邻居或宣告。",
+                deps=[f"受控于 {scope} 的 FRR {route_type} 协议进程"],
+                can_force=True,
+            )
+        emit_topo_log(f">>> [路由配置] 删除路由 {scope}: {dst}")
+        run_checked(prefix + ["ip", "route", "del", dst] + tbl_args, cmds)
+        return {"ok": True, "cmds": cmds}
+
+    if action in ("replace", "update"):
+        if action == "update" and (old_dst or "").strip():
+            od = _check_cidr(old_dst)
+            if od != dst:
+                run_checked(prefix + ["ip", "route", "del", od] + tbl_args, cmds, ignore_err=True)
+
         cmd = prefix + ["ip", "route", "replace", dst] + tbl_args
         if nexthops and len(nexthops) >= 1:
-            # ECMP 多下一跳语法: ip route replace <dst> nexthop via <ip1> [dev <d1>] weight <w1> nexthop via <ip2> ...
             for nh in nexthops:
                 nh_via = (nh.get("via") or "").strip()
                 nh_dev = (nh.get("dev") or "").strip()
@@ -580,7 +928,6 @@ def config_route(
                     cmd += ["dev", _check_name(nh_dev, "出接口")]
                 cmd += ["weight", str(nh_w)]
             emit_topo_log(f">>> [ECMP路由] {scope}: {dst} ({len(nexthops)} 条等价下一跳)")
-            # 自动开启三层转发与 ECMP 四层端口哈希
             run_checked(prefix + ["sysctl", "-w", "net.ipv4.ip_forward=1"], cmds, ignore_err=True)
             run_checked(prefix + ["sysctl", "-w", "net.ipv4.fib_multipath_hash_policy=1"], cmds, ignore_err=True)
         else:
@@ -589,13 +936,39 @@ def config_route(
             if dev.strip():
                 cmd += ["dev", _check_name(dev, "出接口")]
             emit_topo_log(f">>> [路由配置] {scope}: {dst} via {via or '-'} dev {dev or '-'}")
-        run_checked(cmd, cmds)
-    elif action == "del":
-        emit_topo_log(f">>> [路由配置] 删除路由 {scope}: {dst}")
-        run_checked(prefix + ["ip", "route", "del", dst] + tbl_args, cmds)
+
+        try:
+            run_checked(cmd, cmds)
+        except RuntimeError as e:
+            err_s = str(e)
+            if "Nexthop has invalid gateway" in err_s or "Network is unreachable" in err_s:
+                raise DependencyError(
+                    f"路由下发失败（下一跳网关不可达依赖错误）：\n当前节点 {scope} 没有任何处于 UP 状态的直连网口能到达你填写的下一跳网关 IP！请先检查对应网口是否已配好同网段 IP 并处于 UP 状态。\n\n底层命令报错：{err_s}",
+                    deps=["下一跳网关必须位于本节点某个已启用 (UP) 接口的直连子网内"],
+                    can_force=False,
+                ) from e
+            raise
     else:
         raise ValueError(f"不支持的路由操作: {action}")
     return {"ok": True, "cmds": cmds}
+
+
+def _check_member_master_conflicts(scope: str, target_agg_name: str, members: list[str]) -> None:
+    topo = discover_topology()
+    node = next((n for n in topo["nodes"] if n["id"] == scope), None)
+    if not node:
+        return
+    conflicts: list[str] = []
+    for m in members:
+        it = next((i for i in node["ifaces"] if i["ifname"] == m), None)
+        if it and it.get("master") and it["master"] != target_agg_name:
+            conflicts.append(f"成员口 {scope}/{m} 当前已归属于 {it['master']} ({it.get('slave_kind') or 'master'})")
+    if conflicts:
+        raise DependencyError(
+            "成员口归属冲突（依赖错误）：\n• " + "\n• ".join(conflicts) + "\n一个接口不能同时加入两个聚合口/网桥，请先将它从原主接口中移除。",
+            deps=conflicts,
+            can_force=False,
+        )
 
 
 def create_lag_bond(
@@ -614,6 +987,7 @@ def create_lag_bond(
     prefix = scope_prefix(scope)
     lag_name = _check_name(lag_name, "LAG 接口名")
     clean_members = [_check_name(m, "成员接口") for m in members if m.strip()]
+    _check_member_master_conflicts(scope, lag_name, clean_members)
     cmds: list[str] = []
     emit_topo_log(f">>> [组装LAG] {scope}/{lag_name} 成员={clean_members} key={lacp_key}")
 
@@ -678,6 +1052,7 @@ def create_linux_bridge(scope: str, br_name: str, members: list[str], cidr: str 
     prefix = scope_prefix(scope)
     br_name = _check_name(br_name, "网桥名")
     clean_members = [_check_name(m, "桥接成员口") for m in members if m.strip()]
+    _check_member_master_conflicts(scope, br_name, clean_members)
     cmds: list[str] = []
     emit_topo_log(f">>> [创建网桥] {scope}/{br_name} vlan_filtering={vlan_filtering} 成员={clean_members}")
 
@@ -695,6 +1070,72 @@ def create_linux_bridge(scope: str, br_name: str, members: list[str], cidr: str 
     if cidr.strip():
         run_checked(prefix + ["ip", "addr", "replace", _check_cidr(cidr), "dev", br_name], cmds)
     return {"ok": True, "cmds": cmds}
+
+
+def update_agg_interface(
+    scope: str,
+    kind: str,
+    agg_name: str,
+    members: list[str],
+    lacp_key: int = 1001,
+    cidr: str = "",
+) -> dict:
+    """无损修改已存在的 LACP LAG 或 Linux Bridge 的成员口集合与 IPv4 地址"""
+    prefix = scope_prefix(scope)
+    agg_name = _check_name(agg_name, "聚合口/网桥名")
+    clean_members = [_check_name(m, "成员口") for m in members if m.strip()]
+    _check_member_master_conflicts(scope, agg_name, clean_members)
+
+    topo = discover_topology()
+    node = next((n for n in topo["nodes"] if n["id"] == scope), None)
+    if not node:
+        raise ValueError(f"未找到节点 {scope}")
+    target = next((i for i in node["ifaces"] if i["ifname"] == agg_name), None)
+    if not target:
+        raise ValueError(f"节点 {scope} 中不存在接口 {agg_name}")
+
+    old_members = {i["ifname"] for i in node["ifaces"] if i.get("master") == agg_name}
+    new_members = set(clean_members)
+    to_remove = sorted(old_members - new_members)
+    to_add = [m for m in clean_members if m not in old_members]
+
+    cmds: list[str] = []
+    emit_topo_log(f">>> [修改{kind.upper()}] {scope}/{agg_name} 移除={to_remove} 新增={to_add} cidr={cidr or '(清空/不变)'}")
+
+    if kind == "lag" or target["kind"] == "team":
+        for m in to_remove:
+            run_checked(prefix + ["teamdctl", agg_name, "port", "remove", m], cmds)
+        p_cfg = json.dumps({"lacp_key": int(lacp_key), "link_watch": {"name": "ethtool"}})
+        for m in to_add:
+            run_checked(prefix + ["ip", "link", "set", "dev", m, "down"], cmds)
+            run_checked(prefix + ["teamdctl", agg_name, "port", "config", "update", m, p_cfg], cmds)
+            run_checked(prefix + ["teamdctl", agg_name, "port", "add", m], cmds)
+    elif kind == "bridge" or target["kind"] == "bridge":
+        for m in to_remove:
+            run_checked(prefix + ["ip", "link", "set", "dev", m, "nomaster"], cmds)
+        for m in to_add:
+            run_checked(prefix + ["ip", "link", "set", "dev", m, "master", agg_name], cmds)
+            run_checked(prefix + ["ip", "link", "set", "dev", m, "up"], cmds)
+    else:
+        raise ValueError(f"接口 {agg_name} 类型为 {target['kind']}，不支持按 LAG/网桥修改")
+
+    old_ips = target.get("ips") or []
+    if cidr.strip():
+        new_c = _check_cidr(cidr)
+        if old_ips != [new_c]:
+            run_checked(prefix + ["ip", "-4", "addr", "flush", "dev", agg_name], cmds, ignore_err=True)
+            run_checked(prefix + ["ip", "addr", "replace", new_c, "dev", agg_name], cmds)
+    elif old_ips:
+        deps = _check_ip_removal_deps(scope, agg_name, old_ips)
+        if deps:
+            raise DependencyError(
+                f"清空 {scope}/{agg_name} 的原 IP 时检测到依赖：\n• " + "\n• ".join(deps),
+                deps=deps,
+                can_force=False,
+            )
+        run_checked(prefix + ["ip", "-4", "addr", "flush", "dev", agg_name], cmds)
+
+    return {"ok": True, "cmds": cmds or ["# 成员口与 IP 未发生变化"]}
 
 
 def _parse_vlan_list(vlans_str: str) -> list[int]:
@@ -1556,6 +1997,88 @@ TEMPLATES_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "t
 AUTO_BACKUP_ID = "_auto_backup_before_clear"
 
 
+def extract_script_commands(script_text: str) -> list[str]:
+    """从拓扑重放脚本中提取可读的核心创建命令行"""
+    cmds: list[str] = []
+    in_heredoc = False
+    for raw in (script_text or "").splitlines():
+        ln = raw.strip()
+        if not ln:
+            continue
+        if in_heredoc:
+            if ln == "FRR_EOF":
+                in_heredoc = False
+            continue
+        if "FRR_EOF" in ln and "cat <<" in ln:
+            cmds.append(ln + " ... (写入 FRR 路由配置)")
+            in_heredoc = True
+            continue
+        if ln.startswith("#!") or ln.startswith("set -"):
+            continue
+        if ln.startswith("echo "):
+            # 把步骤提示转为可读注释行
+            cmds.append("# " + ln[5:].strip("'\""))
+            continue
+        if ln.startswith("#"):
+            cmds.append(ln)
+            continue
+        cmds.append(ln)
+    return cmds
+
+
+def run_script_with_trace(script_path: str, arg: str = "setup", timeout: float = 30.0) -> dict:
+    """运行内置模板脚本 (如实验 A / 二层 VLAN 模板) 并通过 BASH_XTRACEFD + PS4 精准捕获真实执行的创建命令（兼容 root 权限与 2>/dev/null）"""
+    import tempfile
+
+    with tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace") as tf:
+        w_fd = tf.fileno()
+        wrapper = (
+            f'BASH_XTRACEFD={w_fd}; '
+            'PS4="__CMD_TRACE__ "; '
+            'BASH_SOURCE_OVERRIDE="$1"; shift; '
+            'set -x; . "$BASH_SOURCE_OVERRIDE"'
+        )
+        proc = subprocess.run(
+            ["bash", "-c", wrapper, script_path, script_path, arg],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            pass_fds=(w_fd,),
+        )
+        tf.seek(0)
+        trace_raw = tf.read()
+
+    if proc.returncode != 0:
+        err = (proc.stderr or proc.stdout or "模板初始化失败").strip()
+        raise RuntimeError(err[-1500:])
+
+    traced_cmds: list[str] = []
+    net_prefixes = ("ip ", "bridge ", "teamd ", "teamdctl ", "sysctl ", "vtysh ", "modprobe ")
+    for line in trace_raw.splitlines():
+        idx = line.find("__CMD_TRACE__ ")
+        if idx < 0:
+            continue
+        c = line[idx + len("__CMD_TRACE__ "):].strip()
+        if not c.startswith(net_prefixes):
+            continue
+        # 跳过纯轮询状态等待与预清理探测命令，保留核心创建配置命令
+        if (
+            c.startswith("ip netns list")
+            or c.startswith("ip netns pids")
+            or "state dump" in c
+            or c.startswith("ip -br ")
+            or c.startswith("ip link show")
+        ):
+            continue
+        traced_cmds.append(c)
+
+    return {
+        "ok": True,
+        "cmds": traced_cmds,
+        "output": (proc.stdout or "").strip()[-1500:],
+    }
+
+
 def _ensure_tpl_dir():
     os.makedirs(TEMPLATES_DIR, exist_ok=True)
 
@@ -1686,6 +2209,7 @@ def save_topology_template(
         "node_count": len(ns_nodes),
         "link_count": len(sel_links),
         "sh_path": sh_path,
+        "cmds": extract_script_commands(script_text),
     }
 
 
@@ -1809,6 +2333,7 @@ def load_topology_template(tpl_id: str, clear_first: bool = True, current_ui_sta
         "id": tid,
         "name": meta.get("name", tid),
         "ui_state": meta.get("ui_state") or {},
+        "cmds": extract_script_commands(script_text),
         "output": (proc.stdout or "").strip()[-1500:],
     }
 
