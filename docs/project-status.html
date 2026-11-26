@@ -42,7 +42,7 @@
   </header>
 
   <section>
-    <p class="note">相关页面：<a href="lag-lab.md">实验手册 lag-lab.md</a>　<a href="lag-lab.xml">lag-lab.xml</a>　<a href="src-overview.html">src 代码结构</a>　<a href="swss.html">SWSS 详解</a>　<a href="teamd.html">teamd 容器</a>　讲稿 <a href="lag-lacp.pptx">lag-lacp.pptx</a>　同内容 Markdown：<a href="project-status.md">project-status.md</a></p>
+    <p class="note">相关页面：<a href="../README.md">README.md</a>　<a href="teamd-dev-guide.html"><strong>teamd 二次开发实战教程</strong></a>　<a href="lag-lab.md">实验手册 lag-lab.md</a>　<a href="lag-lab.xml">lag-lab.xml</a>　<a href="src-overview.html">src 代码结构</a>　<a href="swss.html">SWSS 详解</a>　<a href="teamd.html">teamd 容器</a>　讲稿 <a href="lag-lacp.pptx">lag-lacp.pptx</a>　同内容 Markdown：<a href="project-status.md">project-status.md</a></p>
     <p>状态只用六个：
       <span class="st st-todo">未开始</span>
       <span class="st st-wip">进行中</span>
@@ -91,7 +91,7 @@
       <tr>
         <td>搭建开发测试环境</td>
         <td><span class="st st-done">已完成</span></td>
-        <td>WSL Ubuntu-24.04 root ready（自定义内核 <code>CONFIG_NET_TEAM</code> + FRR 8.4.4 + tcpdump）。已建成通用可视化网络实验工作台（<code>scripts/wsl-syslog-web.py</code>、<code>scripts/net_topo_builder.py</code>、<code>scripts/packet_capture.py</code>、<code>scripts/traffic-gen.py</code>）：含无界缩放/回退 SVG 拓扑画布、模板保存/恢复与命令回显、节点/连线/IP与ECMP/LAG与网桥表格化增删改查及依赖拦截、VLAN/VXLAN/VRF/OSPF/BGP 配置、多流发流器、实时 pps 监控及在线抓包协议分析。</td>
+        <td>支持 Windows WSL2 与原生 Linux 双平台开箱部署（统一配置 <code>lab.env.example</code>、加载器 <code>scripts/lab_config.py</code> &amp; <code>scripts/load-lab-env.sh</code>、一键体检与依赖安装 <code>scripts/setup-env.sh</code>、跨平台 <code>README.md</code>）。已建成通用可视化网络实验工作台（<code>scripts/wsl-syslog-web.py</code>、<code>scripts/net_topo_builder.py</code>、<code>scripts/packet_capture.py</code>、<code>scripts/traffic-gen.py</code>）：含无界缩放/回退 SVG 拓扑画布、模板保存/恢复与命令回显、四类资源总览表增删改查与依赖拦截、VLAN/VXLAN/VRF/OSPF/BGP 配置、多流发流器、实时 pps 监控及在线抓包协议分析。</td>
         <td>按需维护与随实验演进。</td>
       </tr>
       <tr>
@@ -133,7 +133,7 @@
       <tr>
         <td>业务链相关 APP 代码 clone / 编译 / 部署运行</td>
         <td><span class="st st-part">部分完成</span></td>
-        <td>已 clone：sonic-utilities、sonic-swss、sonic-sairedis、libteam、yang。teamd 1.32 已在 WSL <code>/opt/libteam-dev</code> 编过。整链部署运行还在研究。</td>
+        <td>已 clone：sonic-utilities、sonic-swss、sonic-sairedis、libteam、yang。已跑通 <code>src/libteam/teamd/teamd_runner_lacp.c</code> 协议栈源码修改 → <code>scripts/build-teamd.sh --fast</code> 秒级增量编译部署至 <code>/opt/libteam-dev</code> → 双机 LACP 断线倒换自定义日志验证闭环（实战教程 <a href="teamd-dev-guide.html">teamd-dev-guide.html</a>）。SONiC 整链容器部署还在研究。</td>
         <td>Lab B 里验证 teammgrd / teamsyncd / orchagent；不编整棵 sonic-buildimage。</td>
       </tr>
       <tr>
@@ -228,6 +228,10 @@
       <tr>
         <td>2026-11-26</td>
         <td>完善实验工作台运维与排障闭环：① 支持自定义拓扑模板保存/加载恢复（含画布排版状态与底层重建命令完整回显）及带自动备份的一键清空；② 在节点、连线、IP/ECMP 路由、LAG/网桥四个 Tab 页顶部新增元素总览表，支持行内修改/重命名/成员动态增删/删除及上下游依赖关系拦截提示；③ 在接口状态监控中新增实时抓包与多协议深度拆解模块（<code>scripts/packet_capture.py</code>，支持单口与 <code>any</code> 汇总抓包、BPF 协议快筛、LACP/VLAN/ARP/ICMP/OSPF/BGP/VXLAN 逐层解析、Hex 对照及标准 <code>.pcap</code> 导出）。</td>
+      </tr>
+      <tr>
+        <td>2026-11-26</td>
+        <td>打通 <code>teamd</code> 协议栈二次开发与跨平台可移植性改造：① 完成 <code>teamd_runner_lacp.c</code> 自定义状态机日志改造、增量编译（<code>scripts/build-teamd.sh --fast</code>）与故障倒换验证闭环，沉淀在线实战教程 <a href="teamd-dev-guide.html">teamd-dev-guide.html</a>（实验台新增 <code>/docs/*</code> 静态路由直读）；② 建立跨平台统一配置体系（<code>lab.env.example</code>、<code>scripts/lab_config.py</code>、<code>scripts/load-lab-env.sh</code>），消除全部脚本中的本机路径/用户名硬编码，自动适配原生 Linux 与 Windows WSL2（Syslog/journalctl、FRR 路径、默认路由网卡保护、<code>.gitattributes</code> LF 约束）；③ 新增一键环境体检与依赖安装脚本 <code>scripts/setup-env.sh</code> 及根目录 <code>README.md</code>。</td>
       </tr>
     </table>
     <p class="warn">下次更新：只改第 2 节对应行的状态、说明、下一步，并在本表加一行日期。不要另开一份进度文档。</p>

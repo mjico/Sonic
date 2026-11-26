@@ -11,7 +11,13 @@ import random
 import re
 import shlex
 import subprocess
+import sys
 import syslog
+
+_THIS_DIR = os.path.dirname(os.path.abspath(__file__))
+if _THIS_DIR not in sys.path:
+    sys.path.insert(0, _THIS_DIR)
+import lab_config
 
 SAFE_NAME_RE = re.compile(r"^[a-zA-Z0-9_.:-]+$")
 SAFE_CIDR_RE = re.compile(r"^[0-9a-fA-F:.]+/[0-9]{1,3}$")
@@ -685,8 +691,8 @@ def delete_interface(scope: str, ifname: str, force: bool = False) -> dict:
     ifname = _check_name(ifname, "接口名")
     if ifname == "lo":
         raise DependencyError("不能删除系统回环口 lo", deps=["lo 为内核必需的回环接口"], can_force=False)
-    if scope == "host" and ifname in ("eth0", "docker0"):
-        raise DependencyError(f"保护拦截：禁止删除 WSL 宿主机核心网卡 host/{ifname}", deps=[f"host/{ifname} 为宿主机管理/容器网络核心接口"], can_force=False)
+    if scope == "host" and lab_config.is_protected_host_iface(ifname):
+        raise DependencyError(f"保护拦截：禁止删除宿主机核心网卡 host/{ifname}", deps=[f"host/{ifname} 位于受保护宿主机接口列表 (PROTECTED_HOST_IFACES / 默认路由口)"], can_force=False)
 
     topo = discover_topology()
     if not force:
@@ -733,8 +739,8 @@ def _check_ip_removal_deps(
     replacement_cidr: str = "",
 ) -> list[str]:
     deps: list[str] = []
-    if scope == "host" and ifname in ("eth0", "docker0"):
-        deps.append(f"host/{ifname} 为 WSL 宿主机主网卡，清空其 IP 会导致 WSL 断网")
+    if scope == "host" and lab_config.is_protected_host_iface(ifname):
+        deps.append(f"host/{ifname} 为受保护宿主机主网卡，清空其 IP 会导致宿主机断网")
         return deps
 
     topo = discover_topology()
@@ -810,7 +816,7 @@ def config_ip(
                 raise DependencyError(
                     f"清空 {scope}/{ifname} 的 IP 被拦截，存在以下依赖：\n• " + "\n• ".join(deps),
                     deps=deps,
-                    can_force=(not (scope == "host" and ifname in ("eth0", "docker0"))),
+                    can_force=(not (scope == "host" and lab_config.is_protected_host_iface(ifname))),
                 )
         emit_topo_log(f">>> [IP配置] 清空地址 {scope}/{ifname}")
         run_checked(prefix + ["ip", "-4", "addr", "flush", "dev", ifname], cmds)
@@ -826,7 +832,7 @@ def config_ip(
                 raise DependencyError(
                     f"删除地址 {scope}/{ifname} ({cidr}) 被拦截，存在以下依赖：\n• " + "\n• ".join(deps),
                     deps=deps,
-                    can_force=(not (scope == "host" and ifname in ("eth0", "docker0"))),
+                    can_force=(not (scope == "host" and lab_config.is_protected_host_iface(ifname))),
                 )
         emit_topo_log(f">>> [IP配置] 删除地址 {scope}/{ifname} -= {cidr}")
         run_checked(prefix + ["ip", "addr", "del", cidr, "dev", ifname], cmds)
@@ -1515,8 +1521,13 @@ def ensure_frr_running(scope: str, cmds: list[str] | None = None) -> dict:
     log_cmds = cmds if cmds is not None else []
     prefix = ["ip", "netns", "exec", ns]
 
-    if not os.path.exists("/usr/lib/frr/zebra") or not os.path.exists("/usr/bin/vtysh"):
-        raise RuntimeError("WSL 中未检测到 FRR (/usr/lib/frr/zebra)，请先执行 apt install -y frr")
+    frr_bin_dir = lab_config.resolve_frr_bin_dir()
+    frr_user = lab_config.get_str("FRR_USER", "frr")
+    frr_vty_group = lab_config.get_str("FRR_VTY_GROUP", "frrvty")
+    zebra_bin = os.path.join(frr_bin_dir, "zebra")
+
+    if not os.path.exists(zebra_bin) or not (os.path.exists("/usr/bin/vtysh") or os.path.exists("/bin/vtysh")):
+        raise RuntimeError(f"系统中未检测到 FRR ({zebra_bin})，请先安装 frr (如 apt install -y frr 或 dnf install -y frr)")
 
     # 1. 自动打开三层路由转发、ECMP 四层哈希与宽松 rp_filter
     run_checked(prefix + ["ip", "link", "set", "lo", "up"], log_cmds, ignore_err=True)
@@ -1527,26 +1538,26 @@ def ensure_frr_running(scope: str, cmds: list[str] | None = None) -> dict:
     # 2. 初始化该 netns 专属隔离目录 (/var/run/frr/<ns> 与 /etc/frr/<ns>)
     run_dir = f"/var/run/frr/{ns}"
     etc_dir = f"/etc/frr/{ns}"
-    subprocess.run(["install", "-d", "-m", "775", "-o", "frr", "-g", "frr", run_dir], check=True)
-    subprocess.run(["install", "-d", "-m", "775", "-o", "frr", "-g", "frrvty", etc_dir], check=True)
+    subprocess.run(["install", "-d", "-m", "775", "-o", frr_user, "-g", frr_user, run_dir], check=True)
+    subprocess.run(["install", "-d", "-m", "775", "-o", frr_user, "-g", frr_vty_group, etc_dir], check=True)
 
     frr_conf = f"{etc_dir}/frr.conf"
     vty_conf = f"{etc_dir}/vtysh.conf"
     if not os.path.exists(frr_conf):
         with open(frr_conf, "w", encoding="utf-8") as f:
             f.write("log syslog informational\n")
-        subprocess.run(["chown", "frr:frr", frr_conf], check=True)
+        subprocess.run(["chown", f"{frr_user}:{frr_user}", frr_conf], check=True)
     if not os.path.exists(vty_conf):
         with open(vty_conf, "w", encoding="utf-8") as f:
             f.write("service integrated-vtysh-config\n")
-        subprocess.run(["chown", "frr:frrvty", vty_conf], check=True)
+        subprocess.run(["chown", f"{frr_user}:{frr_vty_group}", vty_conf], check=True)
 
     # 3. 幂等拉起 zebra / ospfd / bgpd
     state = _frr_daemons_state(ns)
     started_any = False
     for daemon in ("zebra", "ospfd", "bgpd"):
         if not state.get(daemon):
-            run_checked(prefix + [f"/usr/lib/frr/{daemon}", "-d", "-N", ns, "-A", "127.0.0.1"], log_cmds)
+            run_checked(prefix + [os.path.join(frr_bin_dir, daemon), "-d", "-N", ns, "-A", "127.0.0.1"], log_cmds)
             started_any = True
 
     if started_any:
@@ -1976,16 +1987,19 @@ def export_topology_script(only_nodes: list[str] | None = None) -> str:
             st = query_frr_status(n["id"])
             if st.get("running") and st.get("running_config"):
                 nsq = shlex.quote(n["name"])
+                frr_bin = lab_config.resolve_frr_bin_dir()
+                frr_usr = shlex.quote(lab_config.get_str("FRR_USER", "frr"))
+                frr_grp = shlex.quote(lab_config.get_str("FRR_VTY_GROUP", "frrvty"))
                 lines.append(f"\n# --- FRR 动态路由 ({n['id']}) ---")
                 lines.append(f"{pfx}sysctl -w net.ipv4.ip_forward=1 >/dev/null")
                 lines.append(f"{pfx}sysctl -w net.ipv4.fib_multipath_hash_policy=1 >/dev/null")
-                lines.append(f"install -d -m 775 -o frr -g frr /var/run/frr/{nsq}")
-                lines.append(f"install -d -m 775 -o frr -g frrvty /etc/frr/{nsq}")
+                lines.append(f"install -d -m 775 -o {frr_usr} -g {frr_usr} /var/run/frr/{nsq}")
+                lines.append(f"install -d -m 775 -o {frr_usr} -g {frr_grp} /etc/frr/{nsq}")
                 lines.append(f"cat << 'FRR_EOF' > /etc/frr/{nsq}/frr.conf\n{st['running_config']}\nFRR_EOF")
                 lines.append(f"echo 'service integrated-vtysh-config' > /etc/frr/{nsq}/vtysh.conf")
-                lines.append(f"chown frr:frr /etc/frr/{nsq}/frr.conf && chown frr:frrvty /etc/frr/{nsq}/vtysh.conf")
+                lines.append(f"chown {frr_usr}:{frr_usr} /etc/frr/{nsq}/frr.conf && chown {frr_usr}:{frr_grp} /etc/frr/{nsq}/vtysh.conf")
                 for dm in ("zebra", "ospfd", "bgpd"):
-                    lines.append(f"{pfx}/usr/lib/frr/{dm} -d -N {nsq} -A 127.0.0.1")
+                    lines.append(f"{pfx}{frr_bin}/{dm} -d -N {nsq} -A 127.0.0.1")
                 lines.append(f"sleep 0.5 && {pfx}vtysh -N {nsq} -f /etc/frr/{nsq}/frr.conf")
 
     lines.append("\necho '[OK] 拓扑恢复完成！'")
@@ -2291,7 +2305,7 @@ def clear_topology(
                                 pass
 
     for hv in sorted(host_exp_veths):
-        if hv not in ("eth0", "lo", "docker0") and not hv.startswith("br-"):
+        if not lab_config.is_protected_host_iface(hv) and not hv.startswith("br-"):
             run_checked(["ip", "link", "del", "dev", hv], cmds, ignore_err=True)
 
     emit_topo_log(f">>> [清空拓扑] 已清理 {len(removed_ns)} 个 netns 节点: {removed_ns}" + (" (已自动保存清空前备份)" if backed_up else ""))

@@ -5,6 +5,7 @@ Run from anywhere:
     python scripts/build-lag-ppt.py
 """
 
+import os
 from pptx import Presentation
 from pptx.dml.color import RGBColor
 from pptx.enum.shapes import MSO_SHAPE
@@ -13,7 +14,8 @@ from pptx.oxml.ns import qn
 from pptx.util import Emu, Inches, Pt
 from lxml import etree
 
-OUT = r"D:\AI_Proj\Sonic\docs\lag-lacp.pptx"
+_REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+OUT = os.environ.get("PPT_OUT") or os.path.join(_REPO_ROOT, "docs", "lag-lacp.pptx")
 
 W, H = 13.333, 7.5
 FONT = "Microsoft YaHei"

@@ -6,6 +6,12 @@
 
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [[ -f "$SCRIPT_DIR/load-lab-env.sh" ]]; then
+  # shellcheck source=load-lab-env.sh
+  source "$SCRIPT_DIR/load-lab-env.sh"
+fi
+
 modprobe 8021q 2>/dev/null || true
 modprobe bridge 2>/dev/null || true
 

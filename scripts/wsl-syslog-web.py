@@ -23,6 +23,10 @@ from urllib.parse import parse_qs, urlparse
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
+import lab_config
+
+ACTIVE_TEAMD_BIN = lab_config.apply_custom_teamd_env()
+
 import net_topo_builder as topo_builder
 import packet_capture
 
@@ -30,8 +34,7 @@ TRAFFIC_GEN_SCRIPT = os.path.join(SCRIPT_DIR, "traffic-gen.py")
 LAB_A_SCRIPT = os.path.join(SCRIPT_DIR, "lacp-failover-lab.sh")
 LAB_L2_VLAN_SCRIPT = os.path.join(SCRIPT_DIR, "l2-dc-vlan-lab.sh")
 
-SYSLOG_PATH = "/var/log/syslog"
-SYSLOG_ROTATED = "/var/log/syslog.1"
+SYSLOG_PATH, SYSLOG_ROTATED = lab_config.resolve_syslog_paths()
 
 SAFE_TOKEN_RE = re.compile(r"^[a-zA-Z0-9_.:@-]+$")
 ANSI_ESCAPE_RE = re.compile(r"(?:\x1b|#033)\[[0-9;]*[a-zA-Z]")
@@ -240,7 +243,8 @@ def list_ifaces_in_scope(scope: str) -> list[dict]:
 
 
 def discover_environment() -> dict:
-    scopes = [{"id": "host", "label": "WSL 本机 (host)", "type": "host"}]
+    host_label = "WSL 本机 (host)" if lab_config.is_wsl() else "Linux 本机 (host)"
+    scopes = [{"id": "host", "label": host_label, "type": "host"}]
 
     # 发现 ip netns
     try:
@@ -273,7 +277,15 @@ def discover_environment() -> dict:
     for s in scopes:
         scope_ifaces[s["id"]] = list_ifaces_in_scope(s["id"])
 
-    return {"ok": True, "scopes": scopes, "interfaces": scope_ifaces}
+    return {
+        "ok": True,
+        "scopes": scopes,
+        "interfaces": scope_ifaces,
+        "protected_host_ifaces": sorted(lab_config.get_protected_host_ifaces()),
+        "syslog_path": SYSLOG_PATH if os.path.exists(SYSLOG_PATH) else "journalctl",
+        "is_wsl": lab_config.is_wsl(),
+        "active_teamd": ACTIVE_TEAMD_BIN,
+    }
 
 
 def read_scope_counters(scope: str, ifnames: list[str]) -> list[dict]:
@@ -463,13 +475,28 @@ def parse_syslog_line(raw_line: str, idx: int) -> dict:
 def read_local_lines(include_rotated: bool, max_scan: int = 25000) -> list[str]:
     lines: list[str] = []
     paths = [SYSLOG_ROTATED, SYSLOG_PATH] if include_rotated else [SYSLOG_PATH]
+    found_file = False
     for p in paths:
-        if os.path.exists(p):
+        if p and os.path.exists(p):
+            found_file = True
             try:
                 with open(p, "r", encoding="utf-8", errors="replace") as f:
                     lines.extend(f.readlines())
             except PermissionError:
                 pass
+    if not found_file:
+        # 原生 Linux 若未装 rsyslog，自动回退通过 journalctl 读取系统日志
+        try:
+            proc = subprocess.run(
+                ["journalctl", "-n", str(min(max_scan, 5000)), "--no-pager", "-o", "short-iso"],
+                capture_output=True,
+                text=True,
+                timeout=3,
+            )
+            if proc.returncode == 0:
+                lines = [ln for ln in proc.stdout.splitlines() if not ln.startswith("-- ")]
+        except Exception:
+            pass
     return lines[-max_scan:] if len(lines) > max_scan else lines
 
 
@@ -1542,7 +1569,8 @@ INDEX_HTML = r"""<!DOCTYPE html>
       }
 
       // 同步更新日志源下拉框中的容器列表
-      let logOpts = `<option value="wsl">WSL 本机 /var/log/syslog</option>`;
+      const sysLogLabel = data.syslog_path ? `本机系统日志 (${data.syslog_path})` : `本机 /var/log/syslog`;
+      let logOpts = `<option value="wsl">${escHtml(sysLogLabel)}</option>`;
       data.scopes.filter(s => s.type === "docker").forEach(s => {
         logOpts += `<option value="${escHtml(s.id)}">容器 ${escHtml(s.id)} (/var/log/syslog)</option>`;
       });
@@ -3414,12 +3442,13 @@ INDEX_HTML = r"""<!DOCTYPE html>
       </tr>`);
     });
 
-    // 补充展示未成对的独立虚拟接口 (如 vlan 子接口 / vxlan / dummy / vrf，排除 host eth0/docker0 与已在 Tab4 管理的 bridge/team)
+    const protSet = new Set((envData && envData.protected_host_ifaces) || ["lo", "eth0", "docker0"]);
+    // 补充展示未成对的独立虚拟接口 (如 vlan 子接口 / vxlan / dummy / vrf，排除受保护宿主机接口与已在 Tab4 管理的 bridge/team)
     topoData.nodes.forEach(n => {
       n.ifaces.forEach(i => {
         if (pairedSet.has(`${n.id}/${i.ifname}`)) return;
         if (i.kind === "bridge" || i.kind === "team" || i.kind === "loopback") return;
-        if (n.id === "host" && (i.ifname === "eth0" || i.ifname === "docker0")) return;
+        if (n.id === "host" && protSet.has(i.ifname)) return;
         const stHtml = i.carrier ? `<span class="badge-up">UP</span>` : `<span class="badge-down">DOWN</span>`;
         const deps = buildIfDep(n.id, i);
         const depHtml = deps.length ? `<span style="color:#a15c07;">${escHtml(deps.join(" · "))}</span>` : `<span style="color:#94a3b8;">独立接口</span>`;
@@ -3502,15 +3531,13 @@ INDEX_HTML = r"""<!DOCTYPE html>
     const targetNodes = showAll ? topoData.nodes : topoData.nodes.filter(n => n.id === curSc);
     const rows = [];
 
+    const protIpSet = new Set((envData && envData.protected_host_ifaces) || ["lo", "eth0", "docker0"]);
     // A. 接口 IPv4 条目
     targetNodes.forEach(n => {
-      if (showAll && n.id === "host" && topoData.nodes.length > 1) {
-        // 避免无实验连线的本机网卡刷屏，仅当选中 host 或有非 eth0/docker0 口时展示
-      }
       n.ifaces.forEach(i => {
         (i.ips || []).forEach(cidr => {
           const stHtml = i.carrier ? `<span class="badge-up">UP</span>` : `<span class="badge-down">DOWN</span>`;
-          const protect = (n.id === "host" && (i.ifname === "eth0" || i.ifname === "docker0"));
+          const protect = (n.id === "host" && protIpSet.has(i.ifname));
           const actHtml = protect
             ? `<span style="color:#94a3b8;font-size:11px;">宿主机保护</span>`
             : `<button class="mini-btn" onclick="window.__startIpEdit('${escHtml(n.id)}','${escHtml(i.ifname)}','${escHtml(cidr)}')">✏️修改</button> ` +
@@ -4471,6 +4498,28 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(script_body)))
             self.end_headers()
             self.wfile.write(script_body)
+        elif parsed.path.startswith("/docs/"):
+            docs_dir = os.path.realpath(os.path.join(SCRIPT_DIR, "..", "docs"))
+            rel_name = parsed.path[len("/docs/"):].lstrip("/")
+            target = os.path.realpath(os.path.join(docs_dir, rel_name))
+            if not (target.startswith(docs_dir + os.sep) and os.path.isfile(target)):
+                self.send_error(HTTPStatus.NOT_FOUND, "Doc Not Found")
+                return
+            ext = os.path.splitext(target)[1].lower()
+            ctype_map = {
+                ".html": "text/html; charset=utf-8",
+                ".md": "text/plain; charset=utf-8",
+                ".css": "text/css; charset=utf-8",
+                ".xml": "application/xml; charset=utf-8",
+            }
+            ctype = ctype_map.get(ext, "application/octet-stream")
+            with open(target, "rb") as fp:
+                doc_bytes = fp.read()
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(doc_bytes)))
+            self.end_headers()
+            self.wfile.write(doc_bytes)
         else:
             self.send_error(HTTPStatus.NOT_FOUND, "Not Found")
 
@@ -4707,15 +4756,21 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="WSL & 容器 通用网络实验工作台")
-    parser.add_argument("--host", default="0.0.0.0", help="监听地址 (默认 0.0.0.0)")
-    parser.add_argument("--port", type=int, default=8765, help="监听端口 (默认 8765)")
+    default_host = lab_config.get_str("LAB_WEB_HOST", "0.0.0.0")
+    default_port = lab_config.get_int("LAB_WEB_PORT", 8765)
+    parser = argparse.ArgumentParser(description="Linux / WSL & 容器 通用网络实验工作台")
+    parser.add_argument("--host", default=default_host, help=f"监听地址 (默认读取 lab.env: {default_host})")
+    parser.add_argument("--port", type=int, default=default_port, help=f"监听端口 (默认读取 lab.env: {default_port})")
     args = parser.parse_args()
 
+    plat_str = "Windows WSL2" if lab_config.is_wsl() else "Native Linux"
+    prot_ifs = ", ".join(sorted(lab_config.get_protected_host_ifaces()))
     server = ThreadingHTTPServer((args.host, args.port), WorkbenchHandler)
     print("============================================================")
-    print(" WSL 通用网络实验工作台已启动！")
-    print(f" 请在 Windows 浏览器打开: http://127.0.0.1:{args.port}")
+    print(f" 通用网络实验工作台已启动！ [{plat_str}]")
+    print(f" 浏览器访问地址 : http://127.0.0.1:{args.port}")
+    print(f" 当前使用 teamd : {ACTIVE_TEAMD_BIN}")
+    print(f" 保护宿主机网卡 : {prot_ifs}")
     print("============================================================")
     try:
         server.serve_forever()

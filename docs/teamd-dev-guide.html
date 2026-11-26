@@ -1,0 +1,461 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>teamd / libteam 二次开发实战教程：修改 LACP 协议栈并部署验证</title>
+  <style>
+    body { margin: 0; background: #f4f7fb; color: #1c2834; font-family: "Microsoft YaHei", "Segoe UI", sans-serif; line-height: 1.6; }
+    main { max-width: 1120px; margin: 0 auto; padding: 28px 20px 72px; }
+    header { background: linear-gradient(135deg, #0b2545 0%, #133c6d 100%); color: #fff; padding: 30px 34px; border-radius: 12px; box-shadow: 0 4px 14px rgba(11,37,69,.12); }
+    header h1 { margin: 0 0 10px; font-size: 26px; }
+    header p { margin: 0; color: #d6e2f0; font-size: 14.5px; }
+    .badge-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+    .badge { background: rgba(255,255,255,.14); color: #7ee0c6; font-size: 12.5px; padding: 3px 10px; border-radius: 999px; font-family: Consolas, monospace; }
+
+    section { background: #fff; margin: 18px 0; padding: 20px 24px 24px; border-radius: 10px; box-shadow: 0 1px 3px rgba(11,37,69,.06); }
+    h2 { margin: 0 0 14px; font-size: 20px; color: #0b2545; border-left: 4px solid #1f6feb; padding-left: 10px; }
+    h3 { font-size: 16px; color: #0e7c66; margin: 20px 0 8px; }
+    p { margin: 8px 0; }
+    table { width: 100%; border-collapse: collapse; font-size: 14px; margin: 10px 0; }
+    th, td { text-align: left; vertical-align: top; padding: 9px 10px; border-bottom: 1px solid #e4e9f0; }
+    th { color: #475569; font-weight: 600; background: #f8fafc; }
+
+    code, pre { font-family: Consolas, "Courier New", monospace; }
+    code { color: #1f6feb; background: #eef4ff; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
+    pre code { color: inherit; background: none; padding: 0; }
+
+    .code-wrap { position: relative; margin: 10px 0 14px; }
+    pre { margin: 0; background: #0b2545; color: #e8f1fe; padding: 14px 16px; border-radius: 8px; overflow-x: auto; font-size: 13px; line-height: 1.5; }
+    .copy-btn {
+      position: absolute; top: 8px; right: 8px;
+      background: rgba(255,255,255,.14); color: #d6e2f0; border: 1px solid rgba(255,255,255,.22);
+      border-radius: 6px; padding: 3px 10px; font-size: 12px; cursor: pointer;
+      transition: all .15s;
+    }
+    .copy-btn:hover { background: rgba(255,255,255,.26); color: #fff; }
+    .copy-btn.copied { background: #0e7c66; color: #fff; border-color: #0e7c66; }
+
+    .note { background: #e8f1fe; color: #164e9e; padding: 11px 14px; border-radius: 8px; font-size: 14px; }
+    .warn { background: #fff6e6; color: #9a5204; padding: 11px 14px; border-radius: 8px; font-size: 14px; }
+    .ok { background: #e7f6f2; color: #0b6b57; padding: 11px 14px; border-radius: 8px; font-size: 14px; }
+
+    .step-card { border: 1px solid #e2e8f0; border-radius: 10px; padding: 16px 18px; margin: 14px 0; background: #fcfdff; }
+    .step-title { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 16px; color: #0b2545; margin-bottom: 8px; }
+    .step-num { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; border-radius: 50%; background: #1f6feb; color: #fff; font-size: 13px; flex-shrink: 0; }
+
+    .fig { margin: 14px 0 8px; overflow-x: auto; background: #f8fafc; border: 1px solid #e4e9f0; border-radius: 10px; padding: 14px 10px; }
+    .fig svg { display: block; margin: 0 auto; max-width: 100%; height: auto; }
+    figcaption { display: block; font-size: 13px; color: #5c6b7a; margin: 6px 0 4px; text-align: center; }
+
+    .toc { display: flex; flex-wrap: wrap; gap: 8px 16px; font-size: 13.5px; margin-top: 8px; }
+    .toc a { text-decoration: none; font-weight: 600; }
+    .toc a:hover { text-decoration: underline; }
+    a { color: #1f6feb; }
+    ul, ol { margin: 8px 0; padding-left: 22px; }
+    li { margin: 4px 0; }
+    .hl-add { color: #7ee0c6; font-weight: 600; }
+    .hl-tag { color: #ffd166; font-weight: 700; }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>teamd / libteam 二次开发实战教程：修改 LACP 协议栈并部署到 WSL 验证</h1>
+    <p>面向自研 LAG/LACP 协议栈起步：厘清模块归属与可改边界，手把手完成「改 C 源码 → WSL 增量编译 → 私有目录隔离部署 → 断线倒换实验看自定义日志」全流程。</p>
+    <div class="badge-row">
+      <span class="badge">Git 子模块: src/libteam</span>
+      <span class="badge">核心状态机: teamd/teamd_runner_lacp.c</span>
+      <span class="badge">私有安装目录: /opt/libteam-dev</span>
+      <span class="badge">零污染系统 /usr/bin/teamd</span>
+    </div>
+  </header>
+
+  <section>
+    <p class="note">
+      相关页面：<a href="/" target="_blank"><strong>WSL 实时网络实验台 (8765)</strong></a>　|　<a href="teamd.html">teamd 容器详解</a>　|　<a href="teamd-container-vs-app.html">容器 vs App 对比</a>　|　<a href="swss.html">SWSS 详解</a>　|　<a href="src-overview.html">src 代码结构</a>　|　<a href="project-status.html">需求与进展</a>
+    </p>
+    <div class="toc">
+      <span>快速跳转：</span>
+      <a href="#sec-arch">1. 模块归属与可改范围</a>
+      <a href="#sec-libteam">2. libteam 边界与约束</a>
+      <a href="#sec-step0">3. 动手前准备</a>
+      <a href="#sec-step1">4. 修改 C 代码</a>
+      <a href="#sec-step2">5. WSL 编译安装</a>
+      <a href="#sec-step3">6. 环境切换部署</a>
+      <a href="#sec-step4">7. 实验与日志验证</a>
+      <a href="#sec-step5">8. 回退与排坑</a>
+    </div>
+  </section>
+
+  <!-- 第 1 节：模块归属与架构 -->
+  <section id="sec-arch">
+    <h2>1. 架构拆解：<code>teamd_runner_lacp.c</code> 属于哪个子模块？能改什么？</h2>
+    <p>很多同学第一次看仓库容易把 <code>libteam</code>（仓库名）和 <code>libteam.so</code>（动态库名）混为一谈。实际上分两层看非常清晰：</p>
+    <ul>
+      <li><strong>Git 仓库子模块层</strong>：位于 <code>D:\AI_Proj\Sonic\src\libteam</code>（对应 <code>.gitmodules</code> 中的上游 <code>jpirko/libteam</code>）。</li>
+      <li><strong>工程内部编译产物层</strong>（见 <code>src/libteam/Makefile.am</code>）：整个仓库编译出 <strong>2 个动态库 + 1 个守护进程 + 2 个工具</strong>。其中 <code>teamd_runner_lacp.c</code> 属于 <strong><code>teamd/</code> 子目录</strong>，直接静态编进 <strong><code>teamd</code> 守护进程可执行文件</strong>，不在 <code>libteam.so</code> 里。</li>
+    </ul>
+
+    <div class="fig">
+      <svg viewBox="0 0 1020 340" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto">
+            <path d="M0 0 L10 5 L0 10 z" fill="#1f6feb"/>
+          </marker>
+        </defs>
+        <!-- 外框：src/libteam -->
+        <rect x="16" y="14" width="988" height="224" rx="12" fill="#f8fafc" stroke="#94a3b8" stroke-dasharray="6,4"/>
+        <text x="34" y="38" font-size="14" font-weight="700" fill="#0b2545" font-family="Microsoft YaHei">Git 子模块：src/libteam （WSL 编译目录：/root/src/libteam → 安装到 /opt/libteam-dev）</text>
+
+        <!-- teamd 守护进程 -->
+        <rect x="34" y="54" width="450" height="168" rx="10" fill="#fff6e6" stroke="#d97706" stroke-width="1.5"/>
+        <text x="50" y="78" font-size="14" font-weight="700" fill="#b45309" font-family="Consolas, Microsoft YaHei">teamd/  ──►  bin/teamd （协议控制面核心，重点改这里）</text>
+        <rect x="50" y="92" width="205" height="60" rx="8" fill="#fde68a" stroke="#d97706"/>
+        <text x="152" y="116" text-anchor="middle" font-size="13" font-weight="700" fill="#0b2545" font-family="Consolas">teamd_runner_lacp.c</text>
+        <text x="152" y="136" text-anchor="middle" font-size="11.5" fill="#78350f" font-family="Microsoft YaHei">802.3ad 状态机 / LACPDU 收发</text>
+
+        <rect x="266" y="92" width="202" height="60" rx="8" fill="#fff" stroke="#cbd5e1"/>
+        <text x="367" y="116" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0b2545" font-family="Consolas">teamd_lw_*.c</text>
+        <text x="367" y="136" text-anchor="middle" font-size="11.5" fill="#475569" font-family="Microsoft YaHei">ethtool / arp_ping 链路探测</text>
+
+        <rect x="50" y="160" width="418" height="48" rx="8" fill="#fff" stroke="#cbd5e1"/>
+        <text x="259" y="182" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0b2545" font-family="Consolas">teamd.c / teamd_state.c / teamd_bpf_chef.c / teamd_usock.c</text>
+        <text x="259" y="199" text-anchor="middle" font-size="11.5" fill="#475569" font-family="Microsoft YaHei">epoll 事件循环、JSON 状态树暴露、BPF 哈希装载、Unix 控制套接字</text>
+
+        <!-- libteam.so -->
+        <rect x="508" y="54" width="236" height="168" rx="10" fill="#e7f6f2" stroke="#0e7c66" stroke-width="1.5"/>
+        <text x="524" y="78" font-size="13.5" font-weight="700" fill="#0e7c66" font-family="Consolas, Microsoft YaHei">libteam/ ──► libteam.so</text>
+        <text x="626" y="116" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0b2545" font-family="Consolas">libteam.c / if_team.h</text>
+        <text x="626" y="140" text-anchor="middle" font-size="11.5" fill="#475569" font-family="Microsoft YaHei">封装 Generic Netlink</text>
+        <text x="626" y="160" text-anchor="middle" font-size="11.5" fill="#475569" font-family="Microsoft YaHei">读写内核 enabled/user_linkup</text>
+        <text x="626" y="188" text-anchor="middle" font-size="11" fill="#0b6b57" font-family="Microsoft YaHei">SONiC teamsyncd 也链接此库</text>
+
+        <!-- libteamdctl + utils -->
+        <rect x="764" y="54" width="222" height="168" rx="10" fill="#e8f1fe" stroke="#1f6feb" stroke-width="1.5"/>
+        <text x="778" y="78" font-size="13.5" font-weight="700" fill="#1f6feb" font-family="Consolas, Microsoft YaHei">libteamdctl/ &amp; utils/</text>
+        <text x="875" y="116" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0b2545" font-family="Consolas">libteamdctl.so + teamdctl</text>
+        <text x="875" y="140" text-anchor="middle" font-size="11.5" fill="#475569" font-family="Microsoft YaHei">通过 /var/run/teamd/*.sock</text>
+        <text x="875" y="160" text-anchor="middle" font-size="11.5" fill="#475569" font-family="Microsoft YaHei">动态增删成员、抓 state dump</text>
+        <text x="875" y="188" text-anchor="middle" font-size="11" fill="#164e9e" font-family="Microsoft YaHei">teammgrd / tlm_teamd 调用</text>
+
+        <!-- 内核层 -->
+        <line x1="152" y1="222" x2="152" y2="266" stroke="#1f6feb" stroke-width="2" marker-end="url(#arr)"/>
+        <text x="164" y="252" font-size="11.5" fill="#1f6feb" font-family="Consolas">AF_PACKET (ETH_P_SLOW 收发 LACPDU)</text>
+
+        <line x1="626" y1="222" x2="626" y2="266" stroke="#1f6feb" stroke-width="2" marker-end="url(#arr)"/>
+        <text x="638" y="252" font-size="11.5" fill="#0e7c66" font-family="Consolas">Generic Netlink (TEAM_GENL_NAME)</text>
+
+        <rect x="34" y="270" width="952" height="54" rx="10" fill="#0b2545"/>
+        <text x="510" y="294" text-anchor="middle" font-size="13.5" font-weight="700" fill="#ffffff" font-family="Microsoft YaHei">WSL Linux 内核层：drivers/net/team (CONFIG_NET_TEAM) + 物理/veth 成员网卡</text>
+        <text x="510" y="313" text-anchor="middle" font-size="11.5" fill="#7ee0c6" font-family="Microsoft YaHei">内核只做极简包转发与 BPF 哈希；所有 LACP 协商逻辑 100% 在用户态 teamd 进程里执行</text>
+      </svg>
+      <figcaption>图 1：<code>src/libteam</code> 内部四大组件与 WSL Linux 内核的交互边界</figcaption>
+    </div>
+
+    <table>
+      <tr><th>你想改的能力</th><th>对应源码文件（位于 <code>src/libteam/</code> 下）</th><th>说明</th></tr>
+      <tr><td><strong>LACP 状态机、报文 TLV、超时与选路</strong></td><td><code>teamd/teamd_runner_lacp.c</code></td><td>LACPDU 组装解析、快慢超时（1s/30s）、Aggregator 选择策略、<code>min_ports</code>、热备切换、协议日志与告警。</td></tr>
+      <tr><td><strong>新增自己的聚合协议 Runner</strong></td><td><code>teamd/teamd_runner_*.c</code> + <code>teamd.c</code></td><td>仿照 <code>teamd_runner_lacp</code> 注册新 runner（如自研增强静态 LAG 或 M-LAG 原型）。</td></tr>
+      <tr><td><strong>成员口链路探活 (Link Watch)</strong></td><td><code>teamd/teamd_lw_ethtool.c</code> / <code>teamd_lw_arp_ping.c</code></td><td>载波 Up/Down 防抖延迟（<code>delay_up</code> / <code>delay_down</code>）、三层探测保活。</td></tr>
+      <tr><td><strong>状态树 JSON 与 CLI Telemetry</strong></td><td><code>teamd/teamd_state.c</code> / <code>utils/teamdctl.c</code></td><td>给 <code>teamdctl &lt;lag&gt; state dump/view</code> 增加自定义收发包计数器、历史故障原因字段。</td></tr>
+      <tr><td><strong>内核发包哈希策略</strong></td><td><code>teamd/teamd_bpf_chef.c</code> / <code>teamd_hash_func.c</code></td><td>修改下发给内核 <code>team</code> 驱动的 BPF 字节码哈希因子。</td></tr>
+    </table>
+  </section>
+
+  <!-- 第 2 节：libteam 边界 -->
+  <section id="sec-libteam">
+    <h2>2. <code>libteam</code> 库本身能改吗？需要注意哪 3 条边界？</h2>
+    <p><strong>能改</strong>（编译后通过 <code>LD_LIBRARY_PATH=/opt/libteam-dev/lib</code> 立即生效），但动 <code>libteam/</code> 目录前要清楚以下边界：</p>
+    <ol>
+      <li><strong>南向内核契约不可单方面篡改</strong>：<code>include/linux/if_team.h</code> 里的 Netlink 属性与内核 option 名字（如 <code>enabled</code>、<code>user_linkup</code>、<code>bpf_hash_func</code>）由 WSL Linux 内核 <code>drivers/net/team/</code> 驱动写死。除非连内核模块一起改并重编 WSL 内核，否则不要新增内核不认识的 Netlink 属性。</li>
+      <li><strong>北向 SONiC ABI / JSON 兼容</strong>：若后续放进 SONiC 容器（Lab B），<code>teamsyncd</code> 动态链接了 <code>libteam.so</code>（见 <code>src/sonic-swss/teamsyncd/teamsync.cpp</code>），<code>tlm_teamd</code> 解析了 <code>state dump</code> JSON。<strong>只增不删、保持现有 C 函数签名与已有 JSON 键名不变</strong>，就能无缝替换。</li>
+      <li><strong>License 提示（LGPL v2.1+）</strong>：<code>libteam</code> 源码为 LGPL v2.1。用来做前期协议实验、改状态机验证想法非常合适；若最终产品需要 100% 闭源商用的自研协议栈，后续可独立用 C/C++/Rust 直接开 <code>AF_PACKET</code> 收发 <code>01:80:c2:00:00:02</code> 报文，并将结果写入 SONiC Redis <code>APPL_DB</code>，即可彻底脱离 <code>libteam</code>。</li>
+    </ol>
+  </section>
+
+  <!-- 第 3 节：Step 0 -->
+  <section id="sec-step0">
+    <h2>3. 动手实操：照着做一遍（Step 0 ~ Step 5）</h2>
+    <p class="warn">
+      <strong>动手前说明</strong>：当前仓库的 <code>src/libteam/teamd/teamd_runner_lacp.c</code> 里已经放好了示例标签 <code>[MY-LACP]</code>。为了让你亲手完整体验一次并<strong>一眼区分出是你自己刚刚编出来的版本</strong>，下面教程教你两种方式任选其一：<br>
+      ① 先执行下方「一键还原干净源码」，从零开始亲手修改；<strong>或者</strong><br>
+      ② 直接打开文件，把里面的 <code>[MY-LACP]</code> 改成你专属的前缀（例如 <code>[MY-STACK-V1]</code>），编完在日志里看新前缀出现！
+    </p>
+
+    <div class="step-card">
+      <div class="step-title"><span class="step-num">0</span>（可选）清理旧实验进程 &amp; 还原干净源码</div>
+      <p>打开一个终端进入 WSL（<code>wsl -d Ubuntu-24.04 -u root</code>），先停掉正在跑的实验进程；如果想从干净的 <code>teamd_runner_lacp.c</code> 从头改起，顺手执行 <code>git checkout</code>：</p>
+      <div class="code-wrap">
+        <button class="copy-btn" onclick="copyCode(this)">复制命令</button>
+<pre><code># 在 WSL (Ubuntu-24.04 root) 中执行：
+killall teamd 2&gt;/dev/null || true
+
+# 【可选】如果你想把 teamd_runner_lacp.c 还原回上游干净状态再亲手加代码，取消下一行注释执行：
+# cd /mnt/d/AI_Proj/Sonic/src/libteam &amp;&amp; git checkout -- teamd/teamd_runner_lacp.c</code></pre>
+      </div>
+    </div>
+  </section>
+
+  <!-- 第 4 节：Step 1 改代码 -->
+  <section id="sec-step1">
+    <h2>4. Step 1：修改 <code>teamd_runner_lacp.c</code> 增加自定义协议日志</h2>
+    <p>在 Cursor / VS Code 中打开文件：<code>D:\AI_Proj\Sonic\src\libteam\teamd\teamd_runner_lacp.c</code>。</p>
+    <p>为什么选这 3 个位置？因为原生 <code>teamd</code> 里成员口的聚合选中（Selected）和踢出（Unselected）默认只是 <code>teamd_log_dbg</code>（不开 <code>-g</code> 根本看不到，且没有打印所属 PortChannel 名和对端 MAC/Key）。我们用 <code>teamd_log_info</code> 打出结构化追踪日志：</p>
+
+    <div class="step-card">
+      <div class="step-title"><span class="step-num">1A</span>改动点 1：成员口协商成功、选入聚合组（<code>lacp_port_agg_select</code>，约第 675 行）</div>
+      <p>搜索函数名 <code>lacp_port_agg_select</code>，在函数末尾的 <code>teamd_log_dbg</code> 下面追加一段 <code>teamd_log_info</code>（可以把 <code>[MY-LACP]</code> 改成你自己的标签，比如 <code>[MY-STACK]</code>）：</p>
+      <div class="code-wrap">
+        <button class="copy-btn" onclick="copyCode(this)">复制代码</button>
+<pre><code>static void lacp_port_agg_select(struct lacp_port *lacp_port)
+{
+	struct lacp_port *agg_lead;
+
+	teamd_log_dbg(lacp_port->ctx, "%s: Selecting LACP port", lacp_port->tdport->ifname);
+	agg_lead = lacp_get_agg_lead(lacp_port);
+	lacp_port->agg_lead = agg_lead;
+	if (lacp_port_better(lacp_port, agg_lead))
+		lacp_switch_agg_lead(agg_lead, lacp_port);
+	teamd_log_dbg(lacp_port->ctx, "%s: LACP port selected into aggregator %u",
+		      lacp_port->tdport->ifname, lacp_port_agg_id(lacp_port));
+	/* === 新增自定义日志：记录入组、对端系统 MAC、Partner Key 与端口号 === */
+	teamd_log_info("[MY-LACP] lag=%s port=%s SELECTED into agg_id=%u (partner_mac=%02x:%02x:%02x:%02x:%02x:%02x, partner_key=%u, partner_port=%u)",
+		       lacp_port->ctx->team_devname,
+		       lacp_port->tdport->ifname,
+		       lacp_port_agg_id(lacp_port),
+		       lacp_port->partner.system[0], lacp_port->partner.system[1],
+		       lacp_port->partner.system[2], lacp_port->partner.system[3],
+		       lacp_port->partner.system[4], lacp_port->partner.system[5],
+		       ntohs(lacp_port->partner.key),
+		       ntohs(lacp_port->partner.port));
+}</code></pre>
+      </div>
+    </div>
+
+    <div class="step-card">
+      <div class="step-title"><span class="step-num">1B</span>改动点 2：链路断开或失步、成员口踢出聚合组（<code>lacp_port_agg_unselect</code>，约第 711 行）</div>
+      <p>紧接着往下看几行找到 <code>lacp_port_agg_unselect</code>，在 <code>lacp_port-&gt;agg_lead = NULL;</code> <strong>之前</strong>（注意要在置空前才能读到原 <code>agg_id</code>）加上踢出日志：</p>
+      <div class="code-wrap">
+        <button class="copy-btn" onclick="copyCode(this)">复制代码</button>
+<pre><code>	teamd_log_dbg(lacp_port->ctx, "%s: Unselecting LACP port", lacp_port->tdport->ifname);
+	teamd_log_dbg(lacp_port->ctx, "%s: LACP port unselected from aggregator %u",
+		      lacp_port->tdport->ifname, lacp_port_agg_id(lacp_port));
+	/* === 新增自定义日志：记录成员口从哪个 agg_id 退出 === */
+	teamd_log_info("[MY-LACP] lag=%s port=%s UNSELECTED from agg_id=%u",
+		       lacp_port->ctx->team_devname,
+		       lacp_port->tdport->ifname,
+		       lacp_port_agg_id(lacp_port));
+	lacp_port->agg_lead = NULL;</code></pre>
+      </div>
+    </div>
+
+    <div class="step-card">
+      <div class="step-title"><span class="step-num">1C</span>改动点 3：端口状态机迁移（<code>lacp_port_set_state</code>，约第 1090 行）</div>
+      <p>搜索 <code>Changed port state:</code>，在它下面追加一条包含本端/对端 Key 与状态位掩码（<code>0x87</code> / <code>0x0f</code> / <code>0x3f</code>）的日志，并按 <code>Ctrl+S</code> 保存文件：</p>
+      <div class="code-wrap">
+        <button class="copy-btn" onclick="copyCode(this)">复制代码</button>
+<pre><code>	teamd_log_info("%s: Changed port state: \"%s\" -> \"%s\"",
+		       lacp_port->tdport->ifname,
+		       lacp_port_state_name[lacp_port->state],
+		       lacp_port_state_name[new_state]);
+	/* === 新增自定义日志：状态机跳变 + Actor/Partner Key + 状态位 === */
+	teamd_log_info("[MY-LACP] lag=%s port=%s state=\"%s\"->\"%s\" actor_key=%u partner_key=%u partner_state=0x%02x",
+		       lacp_port->ctx->team_devname,
+		       lacp_port->tdport->ifname,
+		       lacp_port_state_name[lacp_port->state],
+		       lacp_port_state_name[new_state],
+		       ntohs(lacp_port->actor.key),
+		       ntohs(lacp_port->partner.key),
+		       lacp_port->partner.state);
+	lacp_port->state = new_state;</code></pre>
+      </div>
+    </div>
+  </section>
+
+  <!-- 第 5 节：Step 2 编译 -->
+  <section id="sec-step2">
+    <h2>5. Step 2：在 WSL 中同步源码并增量编译（耗时约 2 秒）</h2>
+    <p>Cursor 编辑的是 Windows 盘上的 <code>D:\AI_Proj\Sonic\src\libteam\...</code>（WSL 挂载在 <code>/mnt/d/...</code>），而 WSL 里的编译工作区在 <code>/root/src/libteam</code>（Linux 原生 ext4 文件系统，编译快且不受权限和 CRLF 干扰）。</p>
+
+    <div class="step-card">
+      <div class="step-title"><span class="step-num">2</span>同步单文件 → <code>make</code> → <code>make install</code> → 静态检查符号</div>
+      <p>在 WSL root 终端里直接粘贴执行（注意：如果正在运行的 <code>teamd</code> 占用了二进制文件，<code>make install</code> 前先 <code>killall teamd</code>）：</p>
+      <div class="code-wrap">
+        <button class="copy-btn" onclick="copyCode(this)">复制命令</button>
+<pre><code># 1. 停止旧进程，防止占用并避免新旧日志混淆
+killall teamd 2&gt;/dev/null || true
+
+# 2. 拷入刚修改的 C 文件，并用 tr -d '\r' 去掉 Windows 回车符
+tr -d '\r' &lt; /mnt/d/AI_Proj/Sonic/src/libteam/teamd/teamd_runner_lacp.c \
+  &gt; /root/src/libteam/teamd/teamd_runner_lacp.c
+
+# 3. 增量编译并安装到私有目录 /opt/libteam-dev（绝不覆盖系统 /usr/bin/teamd）
+cd /root/src/libteam
+make -j"$(nproc)"
+make install
+
+# 4. 静态验证：用 strings 直接检查新编译出的二进制里是否已经刻入你的日志模板！
+strings /opt/libteam-dev/bin/teamd | grep 'MY-LACP'</code></pre>
+      </div>
+      <p class="ok">
+        <strong>预期编译检查结果</strong>：最后一条 <code>strings</code> 命令应当立刻打印出你刚才写的 3 行格式字符串（例如 <code>[MY-LACP] lag=%s port=%s SELECTED into agg_id=%u ...</code>）。如果看到了，说明二进制 100% 编译安装成功！
+      </p>
+      <p class="note">
+        <strong>补充：如果 <code>/root/src/libteam</code> 目录还不存在怎么办？</strong><br>
+        只需首次跑一遍全量初始化脚本：<code>tr -d '\r' &lt; /mnt/d/AI_Proj/Sonic/scripts/build-teamd.sh &gt; /tmp/build-teamd.sh &amp;&amp; bash /tmp/build-teamd.sh</code>。以后再改任何 <code>.c/.h</code> 文件，都只需要跑上面这 4 行秒级增量编译。
+      </p>
+    </div>
+  </section>
+
+  <!-- 第 6 节：Step 3 部署环境切换 -->
+  <section id="sec-step3">
+    <h2>6. Step 3：切换 WSL 运行环境指向你编译的私有版本</h2>
+    <p>WSL Ubuntu 自带了老版本 <code>/usr/bin/teamd</code>（1.31）和 <code>/lib/x86_64-linux-gnu/libteam.so.5</code>。我们要通过环境变量让当前 Shell 优先命中 <code>/opt/libteam-dev</code>：</p>
+
+    <div class="step-card">
+      <div class="step-title"><span class="step-num">3</span>注入 <code>PATH</code> 与 <code>LD_LIBRARY_PATH</code> 并核验版本</div>
+      <div class="code-wrap">
+        <button class="copy-btn" onclick="copyCode(this)">复制命令</button>
+<pre><code>export PATH=/opt/libteam-dev/bin:$PATH
+export LD_LIBRARY_PATH=/opt/libteam-dev/lib:${LD_LIBRARY_PATH:-}
+hash -r
+
+# 核验三件套：路径、版本号、动态库链接指向
+which teamd
+teamd --version
+ldd "$(which teamd)" | grep libteam</code></pre>
+      </div>
+      <p>必须确认看到下面三行输出（特别是路径为 <code>/opt/libteam-dev/...</code> 且版本为 <code>1.32</code>）：</p>
+<pre><code>/opt/libteam-dev/bin/teamd
+teamd 1.32
+	libteam.so.5 =&gt; /opt/libteam-dev/lib/libteam.so.5 (...)</code></pre>
+    </div>
+  </section>
+
+  <!-- 第 7 节：Step 4 实验验证 -->
+  <section id="sec-step4">
+    <h2>7. Step 4：跑双机双线 LAG 断线倒换实验，从日志验证你的修改</h2>
+    <p>保持在<strong>同一个已经设置了 <code>PATH</code> 的 WSL 终端</strong>中，运行仓库现成的故障演练脚本 <code>scripts/lacp-failover-lab.sh</code>（它会自动创建 <code>sw</code> ↔ <code>peer</code> 两个网络命名空间、2 对 veth 连线，并拉起你的 <code>teamd</code> 协商 LACP）：</p>
+
+    <div class="step-card">
+      <div class="step-title"><span class="step-num">4A</span>建拓扑 → 模拟拔掉 1 号线 → 模拟插回 1 号线</div>
+      <div class="code-wrap">
+        <button class="copy-btn" onclick="copyCode(this)">复制命令</button>
+<pre><code># 打一个日志分割线方便观察
+logger -t MY_TEST "====== 开始验证自研 teamd LACP 日志 ======"
+
+# 同步实验脚本到 /tmp 并去回车
+tr -d '\r' &lt; /mnt/d/AI_Proj/Sonic/scripts/lacp-failover-lab.sh &gt; /tmp/lacp-failover-lab.sh
+
+# 1. 启动双机双成员口 LACP 拓扑 (sw: PortChannel0001 &lt;--&gt; peer: pc0)
+bash /tmp/lacp-failover-lab.sh setup
+
+# 2. 模拟故障：拔掉第 1 条光纤 (peer-eth0 down)
+sleep 1
+bash /tmp/lacp-failover-lab.sh down1
+
+# 3. 模拟恢复：重新插回第 1 条光纤 (peer-eth0 up)
+sleep 2
+bash /tmp/lacp-failover-lab.sh up1</code></pre>
+      </div>
+    </div>
+
+    <div class="step-card">
+      <div class="step-title"><span class="step-num">4B</span>验证方式一：在 WSL 终端直接查 <code>/var/log/syslog</code></div>
+      <div class="code-wrap">
+        <button class="copy-btn" onclick="copyCode(this)">复制命令</button>
+<pre><code>grep -E "MY_TEST|LAB_ACTION|\[MY-LACP\]" /var/log/syslog | tail -n 30</code></pre>
+      </div>
+      <p>你将看到如下完整还原 LACP 握手、毫秒级断线踢出、插线重收敛的时间序列日志：</p>
+<pre><code><span class="hl-tag"># 阶段 1：初始协商 (disabled -&gt; expired -&gt; current -&gt; SELECTED 入组，打印对端 MAC、Key、Port)</span>
+2026-11-26T14:37:51.043+08:00 Henry teamd_PortChannel0001: <span class="hl-add">[MY-LACP] lag=PortChannel0001 port=sw-eth0 state="disabled"-&gt;"expired" actor_key=1001 partner_key=0 partner_state=0x02</span>
+2026-11-26T14:37:51.049+08:00 Henry teamd_PortChannel0001: <span class="hl-add">[MY-LACP] lag=PortChannel0001 port=sw-eth0 state="expired"-&gt;"current" actor_key=1001 partner_key=1 partner_state=0x87</span>
+2026-11-26T14:37:51.050+08:00 Henry teamd_PortChannel0001: <span class="hl-add">[MY-LACP] lag=PortChannel0001 port=sw-eth0 SELECTED into agg_id=164 (partner_mac=36:4d:c1:40:a4:85, partner_key=1, partner_port=163)</span>
+
+<span class="hl-tag"># 阶段 2：拔掉 1 号线 (~20ms 内感知失载波并从 agg_id=164 踢出)</span>
+2026-11-26T14:37:53.307+08:00 Henry LAB_ACTION: &gt;&gt;&gt; [动作] 断开第1条线: peer-eth0 down (模拟拔掉线1)
+2026-11-26T14:37:53.328+08:00 Henry teamd_PortChannel0001: <span class="hl-add">[MY-LACP] lag=PortChannel0001 port=sw-eth0 state="current"-&gt;"disabled" actor_key=1001 partner_key=0 partner_state=0x00</span>
+2026-11-26T14:37:53.329+08:00 Henry teamd_PortChannel0001: <span class="hl-add">[MY-LACP] lag=PortChannel0001 port=sw-eth0 UNSELECTED from agg_id=164</span>
+
+<span class="hl-tag"># 阶段 3：插回 1 号线 (~25ms 内重新收发 LACPDU 握手并重新 SELECTED 入组)</span>
+2026-11-26T14:37:54.850+08:00 Henry LAB_ACTION: &gt;&gt;&gt; [动作] 恢复第1条线: peer-eth0 up (模拟插回线1)
+2026-11-26T14:37:54.872+08:00 Henry teamd_PortChannel0001: <span class="hl-add">[MY-LACP] lag=PortChannel0001 port=sw-eth0 state="disabled"-&gt;"expired" actor_key=1001 partner_key=0 partner_state=0x02</span>
+2026-11-26T14:37:54.874+08:00 Henry teamd_PortChannel0001: <span class="hl-add">[MY-LACP] lag=PortChannel0001 port=sw-eth0 state="expired"-&gt;"current" actor_key=1001 partner_key=1 partner_state=0x87</span>
+2026-11-26T14:37:54.874+08:00 Henry teamd_PortChannel0001: <span class="hl-add">[MY-LACP] lag=PortChannel0001 port=sw-eth0 SELECTED into agg_id=164 (partner_mac=36:4d:c1:40:a4:85, partner_key=1, partner_port=163)</span></code></pre>
+    </div>
+
+    <div class="step-card">
+      <div class="step-title"><span class="step-num">4C</span>验证方式二：在可视化 Web 实验台实时联动查看</div>
+      <ol>
+        <li>点击打开 <a href="http://127.0.0.1:8765" target="_blank"><strong>http://127.0.0.1:8765（WSL 网络实验台）</strong></a>。</li>
+        <li>在右侧 <strong>Syslog 实时日志面板</strong> 的正则搜索框中输入 <code>MY-LACP</code>（或你自定义的标签），回车过滤。</li>
+        <li>在左侧拓扑画布或接口控制栏直接点击 <code>peer-eth0</code> 的 <strong>Down / Up</strong> 按钮，右侧日志窗口就会实时跳出你自己编写的 C 语言状态机日志！</li>
+      </ol>
+    </div>
+  </section>
+
+  <!-- 第 8 节：回退与排坑 -->
+  <section id="sec-step5">
+    <h2>8. Step 5：实验清理、回退系统版本与常见踩坑清单</h2>
+
+    <div class="step-card">
+      <div class="step-title"><span class="step-num">5</span>清理实验拓扑 / 切回 Ubuntu 原装 <code>teamd 1.31</code></div>
+      <div class="code-wrap">
+        <button class="copy-btn" onclick="copyCode(this)">复制命令</button>
+<pre><code># 清理实验创建的 sw/peer netns 与后台 teamd 进程
+bash /tmp/lacp-failover-lab.sh clean
+
+# 若想切回系统自带的 /usr/bin/teamd (1.31)：
+unset LD_LIBRARY_PATH
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+hash -r
+which teamd &amp;&amp; teamd --version</code></pre>
+      </div>
+    </div>
+
+    <h3>常见踩坑速查</h3>
+    <table>
+      <tr><th>现象</th><th>根因</th><th>解决办法</th></tr>
+      <tr>
+        <td>编译报错 <code>\r: command not found</code> 或宏换行异常</td>
+        <td>Windows 保存文件带了 CRLF (<code>\r\n</code>)</td>
+        <td>同步到 <code>/root/src/libteam</code> 时务必用 <code>tr -d '\r' &lt; 源文件 &gt; 目标文件</code> 剥离回车符。</td>
+      </tr>
+      <tr>
+        <td>改了代码重编了，但 syslog 里没出现新日志</td>
+        <td>① 旧 <code>teamd</code> 守护进程没杀掉还在跑；或 ② 当前终端没 <code>export PATH=/opt/libteam-dev/bin:$PATH</code> 调到了 <code>/usr/bin/teamd</code></td>
+        <td>先 <code>killall teamd</code>，再检查 <code>which teamd</code>，用 <code>readlink -f /proc/$(pgrep -n teamd)/exe</code> 确认运行中进程的真实路径。</td>
+      </tr>
+      <tr>
+        <td>用了 <code>teamd_log_dbg</code> 却在 syslog 看不到</td>
+        <td><code>teamd_log_dbg</code> 只有在启动命令传了 <code>-g</code> 参数时才输出，且受 rsyslog 过滤级别影响</td>
+        <td>关键协议状态迁移建议用 <code>teamd_log_info(...)</code>（对应 <code>LOG_INFO</code>），无需 <code>-g</code> 也会稳定写入 <code>/var/log/syslog</code>。</td>
+      </tr>
+      <tr>
+        <td>Web 实验台页面点「新建 LAG」时跑的还是旧版 <code>teamd</code></td>
+        <td><code>wsl-syslog-web.py</code> 启动时的环境变量里未包含 <code>/opt/libteam-dev/bin</code></td>
+        <td>带 <code>PATH=/opt/libteam-dev/bin:$PATH LD_LIBRARY_PATH=/opt/libteam-dev/lib</code> 重启一次 <code>wsl-syslog-web.py</code>（当前已为你配置好）。</td>
+      </tr>
+    </table>
+  </section>
+</main>
+
+<script>
+function copyCode(btn) {
+  const pre = btn.parentElement.querySelector('pre');
+  if (!pre) return;
+  const text = pre.innerText;
+  navigator.clipboard.writeText(text).then(() => {
+    const old = btn.textContent;
+    btn.textContent = '已复制 ✓';
+    btn.classList.add('copied');
+    setTimeout(() => {
+      btn.textContent = old;
+      btn.classList.remove('copied');
+    }, 1500);
+  });
+}
+</script>
+</body>
+</html>

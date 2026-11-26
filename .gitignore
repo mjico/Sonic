@@ -13,3 +13,7 @@ Desktop.ini
 
 # 拓扑一键清空前自动生成的临时快照（用户手动命名的模板正常保留）
 templates/topologies/_auto_backup_before_clear.*
+
+# 本机私有环境覆盖配置（模板见 lab.env.example）
+lab.env
+

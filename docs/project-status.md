@@ -4,7 +4,7 @@
 
 浏览器打开：`docs/project-status.html`。
 
-相关：`docs/lag-lab.md`、`docs/lag-lab.xml`、`docs/src-overview.md`、`docs/swss.md`、`docs/teamd.md`、`docs/lag-lacp.pptx`。
+相关：`README.md`、`docs/teamd-dev-guide.html`、`docs/lag-lab.md`、`docs/lag-lab.xml`、`docs/src-overview.md`、`docs/swss.md`、`docs/teamd.md`、`docs/lag-lacp.pptx`。
 
 状态只用六个：**未开始 / 进行中 / 部分完成 / 已完成 / 暂缓 / 阻塞**。
 
@@ -34,7 +34,7 @@
 | 项 | 状态 | 说明 / 证据 | 下一步 |
 |---|---|---|---|
 | 学习 LAG/LACP 协议本身 | 进行中 | 标准文档已收集。结合 Lab A、LACP 故障倒换（`scripts/lacp-failover-lab.sh`）、二层双交换机 LACP Trunk + VLAN 10/20（`scripts/l2-dc-vlan-lab.sh`）及在线 LACPDU 抓包逐位拆解（Actor/Partner 状态位）边做边看。 | 对照 IEEE 802.3ad 标准进一步验证超时边界与冷热切换细节。 |
-| 搭建开发测试环境 | 已完成 | WSL Ubuntu-24.04 root ready（自定义内核 `CONFIG_NET_TEAM` + FRR 8.4.4 + tcpdump）。已建成通用可视化网络实验工作台（`scripts/wsl-syslog-web.py`、`scripts/net_topo_builder.py`、`scripts/packet_capture.py`、`scripts/traffic-gen.py`）：含无界缩放/回退 SVG 拓扑画布、模板保存/恢复与命令回显、节点/连线/IP与ECMP/LAG与网桥表格化增删改查及依赖拦截、VLAN/VXLAN/VRF/OSPF/BGP 配置、多流发流器、实时 pps 监控及在线抓包协议分析。 | 按需维护与随实验演进。 |
+| 搭建开发测试环境 | 已完成 | 支持 Windows WSL2 与原生 Linux 双平台开箱部署（统一配置 `lab.env.example`、加载器 `scripts/lab_config.py` & `scripts/load-lab-env.sh`、一键体检与依赖安装 `scripts/setup-env.sh`、跨平台 `README.md`）。已建成通用可视化网络实验工作台（`scripts/wsl-syslog-web.py`、`scripts/net_topo_builder.py`、`scripts/packet_capture.py`、`scripts/traffic-gen.py`）：含无界缩放/回退 SVG 拓扑画布、模板保存/恢复与命令回显、四类资源总览表增删改查与依赖拦截、VLAN/VXLAN/VRF/OSPF/BGP 配置、多流发流器、实时 pps 监控及在线抓包协议分析。 | 按需维护与随实验演进。 |
 | WSL 模拟 LAG/LACP（Lab A） | 已完成 | teamd 2 ports ↔ 2 ports；teamdctl 看协商；支持 Web 工作台一键初始化与多流哈希发流统计。手册 `docs/lag-lab.md`、脚本 `scripts/lacp-failover-lab.sh`。 | — |
 | 非典型业务：切换、增加删除 | 部分完成 | 已在 WSL `netns` 环境完成成员口一键 Down/Up 断线倒换、发流秒级收敛观测，以及在 Web 聚合表中动态增删 LAG / Linux 网桥成员口与依赖关系校验。 | 在 Lab B（`docker-sonic-vs`）中继续验证 `teammgrd` / `orchagent` 侧成员增删与切换时序。 |
 | 部署 SONiC 的 LAG/LACP（Lab B） | 未开始 | `docker-sonic-vs:latest` 已加载，容器还没起。对应「Sonic docker 运行镜像部署 Todo」。 | 按手册第 6 节起 vs，走 CLI → Redis 整条链。 |
@@ -45,7 +45,7 @@
 |---|---|---|---|
 | 分析 SONiC 总体业务架构、各 APP 软件架构 | 部分完成 | 容器不是完整清单；swss 是守护进程不是库。见 `docs/src-overview.md`、`docs/swss.md`。 | 补 syncd / SAI 侧和各容器进程表。 |
 | Sonic 业务流分析 | 已完成 | CLI → CONFIG_DB → teammgrd → teamd → teamsyncd → PortsOrch → SAI API → ASIC_DB → syncd → Switch。自研 L2 也会采用类似总线；一个还是多个 APP 再分析。 | Lab B 用真实进程把这条链跑通。 |
-| 业务链相关 APP 代码 clone / 编译 / 部署运行 | 部分完成 | 已 clone：sonic-utilities、sonic-swss、sonic-sairedis、libteam、yang。teamd 1.32 已在 WSL `/opt/libteam-dev` 编过。整链部署运行还在研究。 | Lab B 里验证 teammgrd / teamsyncd / orchagent；不编整棵 sonic-buildimage。 |
+| 业务链相关 APP 代码 clone / 编译 / 部署运行 | 部分完成 | 已 clone：sonic-utilities、sonic-swss、sonic-sairedis、libteam、yang。已跑通 `src/libteam/teamd/teamd_runner_lacp.c` 协议栈源码修改 → `scripts/build-teamd.sh --fast` 秒级增量编译部署至 `/opt/libteam-dev` → 双机 LACP 断线倒换自定义日志验证闭环（实战教程 `docs/teamd-dev-guide.html`）。SONiC 整链容器部署还在研究。 | Lab B 里验证 teammgrd / teamsyncd / orchagent；不编整棵 sonic-buildimage。 |
 | 业务链各组件软件架构、消息交互 | 部分完成 | `src-overview.html` 已有「谁连谁」和时序图（含 SAI / syncd / Switch）。 | 按进程补 Redis 表和 netlink 字段。 |
 | License 分析 | 暂缓 | 各子模块类型不同。用到的时候再拿出来分析。 | 第一次要二次开发或再分发某个仓库时再拆。 |
 | Sonic 开发环境部署（整树） | 已完成 | 已了解整树太大。转向分 APP 开发和部署。 | 维持分 APP，不回头编全量 buildimage。 |
@@ -77,5 +77,6 @@
 | 2026-11-23 | 更正：teamsyncd 部署在 teamd 容器，不在 swss 容器（依据 sonic-buildimage supervisord 模板）。已改 swss、teamd、src-overview 页和 PPT 脚本；teamd 页新增“和容器外怎么交互”一节。 |
 | 2026-11-25 | 建成 WSL 通用网络实验工作台（`scripts/wsl-syslog-web.py` + `scripts/net_topo_builder.py`）：新增无界平移缩放 SVG 实时拓扑画布（含 `Ctrl+Z` 布局回退与连通拓扑分组过滤）、多空间多流 UDP 发流器（`scripts/traffic-gen.py`）、LACP 故障倒换脚本（`scripts/lacp-failover-lab.sh`）、二层 VLAN-aware 网桥 Access/Trunk/802.1Q/FDB 及双交换机模板（`scripts/l2-dc-vlan-lab.sh`）、按 `netns` 隔离的 FRR OSPF/BGP 动态路由面板，以及高阶 `ip` 工具箱（ECMP 多下一跳、ARP、VXLAN、VRF、`ip rule` 策略路由）。 |
 | 2026-11-26 | 完善实验工作台运维与排障闭环：① 支持自定义拓扑模板保存/加载恢复（含画布排版状态与底层重建命令完整回显）及带自动备份的一键清空；② 在节点、连线、IP/ECMP 路由、LAG/网桥四个 Tab 页顶部新增元素总览表，支持行内修改/重命名/成员动态增删/删除及上下游依赖关系拦截提示；③ 在接口状态监控中新增实时抓包与多协议深度拆解模块（`scripts/packet_capture.py`，支持单口与 `any` 汇总抓包、BPF 协议快筛、LACP/VLAN/ARP/ICMP/OSPF/BGP/VXLAN 逐层解析、Hex 对照及标准 `.pcap` 导出）。 |
+| 2026-11-26 | 打通 `teamd` 协议栈二次开发与跨平台可移植性改造：① 完成 `teamd_runner_lacp.c` 自定义状态机日志改造、增量编译（`scripts/build-teamd.sh --fast`）与故障倒换验证闭环，沉淀在线实战教程 `docs/teamd-dev-guide.html`（实验台新增 `/docs/*` 静态路由直读）；② 建立跨平台统一配置体系（`lab.env.example`、`scripts/lab_config.py`、`scripts/load-lab-env.sh`），消除全部脚本中的本机路径/用户名硬编码，自动适配原生 Linux 与 Windows WSL2（Syslog/journalctl、FRR 路径、默认路由网卡保护、`.gitattributes` LF 约束）；③ 新增一键环境体检与依赖安装脚本 `scripts/setup-env.sh` 及根目录 `README.md`。 |
 
 下次更新：只改第 2 节对应行的状态、说明、下一步，并在本表加一行日期。不要另开一份进度文档。

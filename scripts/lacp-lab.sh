@@ -1,5 +1,12 @@
 #!/bin/bash
 set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [[ -f "$SCRIPT_DIR/load-lab-env.sh" ]]; then
+  # shellcheck source=load-lab-env.sh
+  source "$SCRIPT_DIR/load-lab-env.sh"
+fi
+
 killall teamd >/dev/null 2>&1 || true
 sleep 0.2
 ip netns del sw >/dev/null 2>&1 || true
