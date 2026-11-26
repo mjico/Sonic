@@ -24,6 +24,7 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 import net_topo_builder as topo_builder
+import packet_capture
 
 TRAFFIC_GEN_SCRIPT = os.path.join(SCRIPT_DIR, "traffic-gen.py")
 LAB_A_SCRIPT = os.path.join(SCRIPT_DIR, "lacp-failover-lab.sh")
@@ -47,8 +48,8 @@ LINE_TRAD_RE = re.compile(
 NOISE_RE = re.compile(r"wsl-pro-service|packagekit|systemd-resolved|cron\[", re.IGNORECASE)
 
 PRESETS = {
-    "lag": r"teamd|teammgrd|teamsyncd|tlm_teamd|portchannel|lacp|sw-eth|peer-eth|pc\d|LAB_ACTION|LINK_CTRL|TRAFFIC_CTRL|TOPO_BUILD",
-    "routing": r"zebra|ospfd|bgpd|frr|ospf|bgp|ADJCHANGE|Established|LAB_ACTION|LINK_CTRL|TOPO_BUILD",
+    "lag": r"teamd|teammgrd|teamsyncd|tlm_teamd|portchannel|lacp|sw-eth|peer-eth|pc\d|LAB_ACTION|LINK_CTRL|TRAFFIC_CTRL|TOPO_BUILD|PCAP_CTRL",
+    "routing": r"zebra|ospfd|bgpd|frr|ospf|bgp|ADJCHANGE|Established|LAB_ACTION|LINK_CTRL|TOPO_BUILD|PCAP_CTRL",
     "sonic": r"teamd|teammgrd|teamsyncd|tlm_teamd|orchagent|syncd|portsyncd|swss|redis|bgpd",
     "kernel": r"kernel|veth|link|eth\d|PortChannel",
     "all": "",
@@ -157,6 +158,7 @@ class TrafficManager:
 
 
 TRAFFIC_MGR = TrafficManager()
+PCAP_MGR = packet_capture.PacketCaptureManager()
 
 
 def emit_lab_log(ident: str, message: str):
@@ -639,8 +641,50 @@ INDEX_HTML = r"""<!DOCTYPE html>
     .mini-btn { padding: 2px 6px; font-size: 11px; border-radius: 4px; }
     .mini-btn.down-act { color: var(--amber); border-color: #ffd8a8; background: #fff9db; }
     .mini-btn.up-act { color: var(--teal); border-color: #96f2d7; background: #e6fcf5; }
+    .mini-btn.cap-act { color: #5f3dc4; border-color: #d0bfff; background: #f3f0ff; font-weight: 600; }
+    .mini-btn.cap-act:hover { background: #e5dbff; color: #5f3dc4; border-color: #9775fa; }
+    .mini-btn.cap-stop { color: #c92a2a; border-color: #ffa8a8; background: #ffe3e3; font-weight: 700; animation: capPulse 1.3s infinite; }
+    .cnt-card.capturing { border-color: #7950f2; box-shadow: 0 0 0 2px rgba(121,80,242,0.18); background: #faf8ff; }
+    @keyframes capPulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.62; } }
     .mini-del { border: none; background: transparent; color: #94a3b8; font-size: 14px; padding: 0 4px; line-height: 1; }
     .mini-del:hover { color: var(--red); }
+
+    /* 接口抓包与协议分析器 (Wireshark 风格双栏拆解) */
+    .cap-drawer { display: none; margin-top: 12px; border-top: 1.5px dashed #cbd5e1; padding-top: 12px; }
+    .cap-drawer.open { display: block; }
+    .cap-box { background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 9px; padding: 10px 12px; }
+    .cap-preset-bar { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; margin-top: 7px; font-size: 12px; }
+    .cap-preset-btn { padding: 2px 8px; font-size: 11.5px; border-radius: 99px; background: #fff; border: 1px solid #cbd5e1; color: #334155; }
+    .cap-preset-btn:hover, .cap-preset-btn.active { background: #eef2ff; border-color: #6366f1; color: #4338ca; font-weight: 700; }
+    .cap-status-bar { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin: 9px 0 7px; padding: 6px 10px; background: #fff; border: 1px solid #e2e8f0; border-radius: 7px; font-size: 12px; }
+    .cap-proto-pills { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
+    .cap-proto-pill { padding: 2px 8px; border-radius: 99px; font-size: 11px; font-family: Consolas, monospace; cursor: pointer; border: 1px solid #cbd5e1; background: #f8fafc; color: #334155; font-weight: 600; }
+    .cap-proto-pill.active { background: var(--navy); color: #fff; border-color: var(--navy); }
+    .cap-table-wrap { max-height: 245px; min-height: 120px; overflow-y: auto; resize: vertical; border: 1px solid #cbd5e1; border-radius: 7px; background: #fff; }
+    table.cap-table { width: 100%; border-collapse: collapse; font-family: Consolas, "Microsoft YaHei", monospace; font-size: 12px; color: #1e293b; }
+    table.cap-table thead th { position: sticky; top: 0; background: #e2e8f0; color: #0f172a; font-weight: 700; padding: 5px 8px; border-bottom: 1px solid #cbd5e1; font-size: 11.5px; z-index: 2; white-space: nowrap; }
+    table.cap-table tbody tr { border-bottom: 1px solid #edf2f7; cursor: pointer; background: #fff; }
+    table.cap-table tbody tr.pkt-lacp { background: #f5f0ff; }
+    table.cap-table tbody tr.pkt-arp { background: #fffbeb; }
+    table.cap-table tbody tr.pkt-icmp { background: #fff0f6; }
+    table.cap-table tbody tr.pkt-routing { background: #e6fcf5; }
+    table.cap-table tbody tr.pkt-vxlan { background: #eef2ff; }
+    table.cap-table tbody tr.pkt-tcp { background: #eff6ff; }
+    table.cap-table tbody tr.pkt-udp { background: #f0f9ff; }
+    table.cap-table tbody tr.pkt-l2 { background: #f8fafc; }
+    table.cap-table tbody tr:hover { filter: brightness(0.96); }
+    table.cap-table tbody tr.selected { background: #1f6feb !important; color: #fff !important; }
+    table.cap-table tbody tr.selected td, table.cap-table tbody tr.selected .proto-tag { color: #fff !important; border-color: rgba(255,255,255,0.45) !important; background: transparent !important; }
+    table.cap-table td { padding: 3.5px 8px; vertical-align: middle; white-space: nowrap; color: #1e293b; }
+    table.cap-table td.col-info { white-space: normal; word-break: break-all; line-height: 1.35; }
+    .proto-tag { display: inline-block; padding: 0 6px; border-radius: 4px; font-weight: 700; font-size: 11px; border: 1px solid rgba(0,0,0,0.12); background: rgba(255,255,255,0.7); }
+    .cap-detail-grid { display: grid; grid-template-columns: 1.25fr 1fr; gap: 8px; margin-top: 8px; }
+    @media (max-width: 960px) { .cap-detail-grid { grid-template-columns: 1fr; } }
+    .cap-layer-box { background: #fff; border: 1px solid #cbd5e1; border-radius: 7px; padding: 8px 10px; max-height: 250px; overflow-y: auto; font-size: 12px; }
+    .cap-layer-item { margin-bottom: 6px; border: 1px solid #e2e8f0; border-radius: 5px; overflow: hidden; }
+    .cap-layer-hdr { background: #f1f5f9; color: #0b2545; font-weight: 700; padding: 4px 8px; cursor: pointer; font-family: Consolas, "Microsoft YaHei", monospace; display: flex; justify-content: space-between; }
+    .cap-layer-fields { padding: 5px 10px; font-family: Consolas, "Microsoft YaHei", monospace; color: #334155; font-size: 11.5px; line-height: 1.5; background: #fff; }
+    .cap-hex-box { background: #0d1b2a; color: #a5f3fc; border: 1px solid #1e3a5f; border-radius: 7px; padding: 8px 10px; max-height: 250px; overflow-y: auto; font-family: Consolas, "Courier New", monospace; font-size: 11.5px; line-height: 1.45; white-space: pre; margin: 0; }
 
     /* 发流面板 */
     .tf-status { font-size: 12px; font-family: Consolas, monospace; padding: 3px 10px; border-radius: 99px; background: #f1f5f9; color: var(--muted); }
@@ -1159,7 +1203,11 @@ INDEX_HTML = r"""<!DOCTYPE html>
     <!-- 1. 通用接口监控面板 -->
     <section class="panel">
       <div class="panel-head">
-        <h2>📊 接口实时速率与状态监控 <span style="font-weight:400;font-size:12px;color:#5c6b7a" id="scaleHint"></span></h2>
+        <h2>
+          📊 接口实时速率与状态监控
+          <span style="font-weight:400;font-size:12px;color:#5c6b7a" id="scaleHint"></span>
+          <span class="tf-status" id="capHeaderBadge" style="display:none;"></span>
+        </h2>
         <div class="row">
           <label>空间：</label>
           <select id="monScopeSel"></select>
@@ -1167,11 +1215,97 @@ INDEX_HTML = r"""<!DOCTYPE html>
           <select id="monIfaceSel"></select>
           <button id="addIfaceBtn" class="primary">+ 添加接口</button>
           <button id="addAllScopeBtn">+ 添加该空间全部网口</button>
+          <button id="toggleCapDrawerBtn" style="border-color:#7950f2;color:#5f3dc4;background:#f3f0ff;font-weight:700;" title="展开/收起实时抓包与协议报文分析器">🦈 抓包分析台</button>
           <button id="refreshEnvBtn" title="重新扫描 WSL 里的 netns 和 docker 容器">🔄 刷新空间列表</button>
           <button id="clearCardsBtn">清空面板</button>
         </div>
       </div>
       <div id="cntGrid" class="cnt-grid"></div>
+
+      <!-- 接口抓包与多协议报文深度分析抽屉 -->
+      <div id="capDrawer" class="cap-drawer">
+        <div class="cap-box">
+          <div class="row">
+            <span style="font-weight:700;color:#0b2545;font-size:13.5px;">🦈 实时抓包与协议报文分析</span>
+            <label style="margin-left:6px;">节点空间：</label>
+            <select id="capScopeSel"></select>
+            <label>抓包网口：</label>
+            <select id="capIfaceSel"></select>
+            <label>BPF 过滤：</label>
+            <input type="text" id="capBpfInput" placeholder="留空抓全部，如 arp / proto 89 / tcp port 179" style="width:235px;font-family:Consolas,monospace;">
+            <label>上限：</label>
+            <select id="capMaxPktsSel">
+              <option value="200">200 包</option>
+              <option value="500" selected>500 包</option>
+              <option value="1500">1500 包</option>
+              <option value="5000">5000 包</option>
+            </select>
+            <label>限时：</label>
+            <select id="capDurSel">
+              <option value="30">30 秒</option>
+              <option value="60" selected>60 秒</option>
+              <option value="180">180 秒</option>
+              <option value="300">300 秒</option>
+            </select>
+            <button id="capStartBtn" class="teal">▶ 开始抓包</button>
+            <button id="capStopBtn" class="danger" disabled>⏹ 停止</button>
+            <button id="capClearBtn">🧹 清空</button>
+            <button id="capDownloadBtn" disabled title="下载标准 .pcap 原文件，可直接用 Windows Wireshark 打开">💾 下载 .pcap</button>
+          </div>
+
+          <div class="cap-preset-bar" id="capPresetBar">
+            <label>协议快筛模板 (点击填入 BPF)：</label>
+            <button type="button" class="cap-preset-btn active" data-bpf="">全部报文</button>
+            <button type="button" class="cap-preset-btn" data-bpf="ether proto 0x8809">LACP 聚合协商</button>
+            <button type="button" class="cap-preset-btn" data-bpf="arp">ARP 解析</button>
+            <button type="button" class="cap-preset-btn" data-bpf="icmp or icmp6">ICMP Ping</button>
+            <button type="button" class="cap-preset-btn" data-bpf="vlan">802.1Q VLAN帧</button>
+            <button type="button" class="cap-preset-btn" data-bpf="proto 89">OSPF 动态路由</button>
+            <button type="button" class="cap-preset-btn" data-bpf="tcp port 179">BGP 对等体(179)</button>
+            <button type="button" class="cap-preset-btn" data-bpf="udp port 4789">VXLAN 隧道(4789)</button>
+            <button type="button" class="cap-preset-btn" data-bpf="udp">UDP 实验流</button>
+            <button type="button" class="cap-preset-btn" data-bpf="ether proto 0x88cc or stp">LLDP / STP</button>
+          </div>
+
+          <div class="cap-status-bar">
+            <div>
+              <span id="capStatusText" style="font-weight:700;color:#334155;">就绪：可点击上方任意监控卡片上的「🦈抓包」，或在此选择接口开始抓包</span>
+              <code id="capCmdHint" style="display:none;margin-left:8px;font-size:11px;background:#f1f5f9;color:#475569;padding:2px 6px;border-radius:4px;"></code>
+            </div>
+            <div class="row">
+              <div class="cap-proto-pills" id="capProtoPills"></div>
+              <input type="text" id="capSearchInput" placeholder="二次过滤 IP/MAC/VLAN/摘要..." style="width:185px;padding:3px 7px;font-size:12px;font-family:Consolas,monospace;">
+              <label><input type="checkbox" id="capAutoScrollChk" checked> 跟随最新</label>
+            </div>
+          </div>
+
+          <div class="cap-table-wrap" id="capTableWrap">
+            <table class="cap-table">
+              <thead>
+                <tr>
+                  <th style="width:52px;">No.</th>
+                  <th style="width:86px;">相对时间(s)</th>
+                  <th style="width:105px;">网口 / 方向</th>
+                  <th style="width:155px;">源地址 (Src)</th>
+                  <th style="width:165px;">目的地址 (Dst)</th>
+                  <th style="width:92px;">协议</th>
+                  <th style="width:95px;">VLAN / VNI</th>
+                  <th style="width:58px;">长度</th>
+                  <th>协议报文关键摘要 (点击任意行在下方面板查看分层字段拆解与 Hex 字节流)</th>
+                </tr>
+              </thead>
+              <tbody id="capTableBody">
+                <tr><td colspan="9" style="text-align:center;color:#94a3b8;padding:18px;">暂无抓包数据 — 点击监控卡片上的「🦈抓包」或「▶ 开始抓包」即可实时捕获实验报文</td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="cap-detail-grid" id="capDetailGrid" style="display:none;">
+            <div class="cap-layer-box" id="capLayerTree"></div>
+            <pre class="cap-hex-box" id="capHexBox"></pre>
+          </div>
+        </div>
+      </div>
     </section>
 
     <!-- 2. 通用自定义发流器 -->
@@ -1291,8 +1425,8 @@ INDEX_HTML = r"""<!DOCTYPE html>
 
 <script>
   const PRESET_PATTERNS = {
-    lag: "teamd|teammgrd|teamsyncd|tlm_teamd|portchannel|lacp|sw-eth|peer-eth|pc\\d|LAB_ACTION|LINK_CTRL|TRAFFIC_CTRL|TOPO_BUILD",
-    routing: "zebra|ospfd|bgpd|frr|ospf|bgp|ADJCHANGE|Established|LAB_ACTION|LINK_CTRL|TOPO_BUILD",
+    lag: "teamd|teammgrd|teamsyncd|tlm_teamd|portchannel|lacp|sw-eth|peer-eth|pc\\d|LAB_ACTION|LINK_CTRL|TRAFFIC_CTRL|TOPO_BUILD|PCAP_CTRL",
+    routing: "zebra|ospfd|bgpd|frr|ospf|bgp|ADJCHANGE|Established|LAB_ACTION|LINK_CTRL|TOPO_BUILD|PCAP_CTRL",
     sonic: "teamd|teammgrd|teamsyncd|tlm_teamd|orchagent|syncd|portsyncd|swss|redis|bgpd",
     kernel: "kernel|veth|link|eth\\d|PortChannel",
     all: ""
@@ -1313,6 +1447,24 @@ INDEX_HTML = r"""<!DOCTYPE html>
   const monIfaceSel = document.getElementById("monIfaceSel");
   const cntGrid = document.getElementById("cntGrid");
   const scaleHint = document.getElementById("scaleHint");
+  const capDrawer = document.getElementById("capDrawer");
+  const capScopeSel = document.getElementById("capScopeSel");
+  const capIfaceSel = document.getElementById("capIfaceSel");
+  const capHeaderBadge = document.getElementById("capHeaderBadge");
+
+  // 实时抓包前端状态缓存
+  let capState = {
+    sessionId: 0,
+    running: false,
+    scope: "",
+    ifname: "",
+    total: 0,
+    hasPcap: false,
+    protoCounts: {},
+    packets: [],
+    selectedNo: 0,
+    protoFilter: ""
+  };
   const tfTxScope = document.getElementById("tfTxScope");
   const tfSinkScope = document.getElementById("tfSinkScope");
   const tfSrcIp = document.getElementById("tfSrcIp");
@@ -1370,16 +1522,20 @@ INDEX_HTML = r"""<!DOCTYPE html>
       envData = data;
 
       const prevMonScope = monScopeSel.value;
+      const prevCapScope = capScopeSel.value;
       const prevTxScope = tfTxScope.value;
       const prevSinkScope = tfSinkScope.value;
       const prevLogSrc = logSourceSel.value;
 
       const scopeOpts = data.scopes.map(s => `<option value="${escHtml(s.id)}">${escHtml(s.label)}</option>`).join("");
       monScopeSel.innerHTML = scopeOpts;
+      capScopeSel.innerHTML = scopeOpts;
       tfTxScope.innerHTML = scopeOpts;
       tfSinkScope.innerHTML = `<option value="none">不启用吸收器</option>` + scopeOpts;
 
       if (data.scopes.some(s => s.id === prevMonScope)) monScopeSel.value = prevMonScope;
+      if (data.scopes.some(s => s.id === prevCapScope)) capScopeSel.value = prevCapScope;
+      else capScopeSel.value = monScopeSel.value;
       if (data.scopes.some(s => s.id === prevTxScope)) tfTxScope.value = prevTxScope;
       if (prevSinkScope && (prevSinkScope === "none" || data.scopes.some(s => s.id === prevSinkScope))) {
         tfSinkScope.value = prevSinkScope;
@@ -1397,6 +1553,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
       if ([...logSourceSel.options].some(o => o.value === prevLogSrc)) logSourceSel.value = prevLogSrc;
 
       populateIfaceDropdown();
+      populateCapIfaceDropdown();
 
       // 首次打开且本地无缓存时，若检测到 netns:sw 自动加载合理的初始监控项，否则监控本机非 lo 口
       if (monitored.length === 0) {
@@ -1424,7 +1581,24 @@ INDEX_HTML = r"""<!DOCTYPE html>
     }).join("");
   }
 
+  function populateCapIfaceDropdown() {
+    const sc = capScopeSel.value;
+    const prevIf = capIfaceSel.value;
+    const list = envData.interfaces[sc] || [];
+    let html = `<option value="any">any (该空间全部网口汇总抓包)</option>`;
+    html += list.map(it => {
+      const ipStr = it.ips && it.ips.length ? ` [${it.ips.join(", ")}]` : "";
+      const st = it.carrier ? "UP" : "DOWN";
+      return `<option value="${escHtml(it.ifname)}">${escHtml(it.ifname)} (${st})${escHtml(ipStr)}</option>`;
+    }).join("");
+    capIfaceSel.innerHTML = html;
+    if (prevIf && [...capIfaceSel.options].some(o => o.value === prevIf)) {
+      capIfaceSel.value = prevIf;
+    }
+  }
+
   monScopeSel.addEventListener("change", populateIfaceDropdown);
+  capScopeSel.addEventListener("change", populateCapIfaceDropdown);
   document.getElementById("refreshEnvBtn").addEventListener("click", refreshEnvironment);
 
   document.getElementById("addIfaceBtn").addEventListener("click", () => {
@@ -1654,10 +1828,14 @@ INDEX_HTML = r"""<!DOCTYPE html>
         const badge = it.carrier
           ? `<span class="badge-up">UP</span>`
           : `<span class="badge-down">${it.admin_up ? "NO-CARRIER" : "ADMIN-DOWN"}</span>`;
-        const cardCls = it.carrier ? "cnt-card" : "cnt-card down";
+        const isCapHere = capState.running && capState.scope === it.scope && (capState.ifname === it.ifname || capState.ifname === "any");
+        const cardCls = (it.carrier ? "cnt-card" : "cnt-card down") + (isCapHere ? " capturing" : "");
         const toggleBtn = it.admin_up
           ? `<button class="mini-btn down-act" onclick="window.__setLink('${escHtml(it.scope)}','${escHtml(it.ifname)}','down')" title="执行 ip link set down">设为 Down</button>`
           : `<button class="mini-btn up-act" onclick="window.__setLink('${escHtml(it.scope)}','${escHtml(it.ifname)}','up')" title="执行 ip link set up">设为 Up</button>`;
+        const capBtn = (capState.running && capState.scope === it.scope && capState.ifname === it.ifname)
+          ? `<button class="mini-btn cap-stop" onclick="window.__quickCapCard('${escHtml(it.scope)}','${escHtml(it.ifname)}')" title="点击停止该接口抓包并查看报文">⏹ 抓包(${capState.total})</button>`
+          : `<button class="mini-btn cap-act" onclick="window.__quickCapCard('${escHtml(it.scope)}','${escHtml(it.ifname)}')" title="一键抓取并解析该网口上的协议与数据报文">🦈 抓包</button>`;
 
         return `<div class="${cardCls}">
           <div class="cnt-top">
@@ -1672,12 +1850,314 @@ INDEX_HTML = r"""<!DOCTYPE html>
           <div class="cnt-bar-bg"><div class="cnt-bar-fill" style="width:${pct}%"></div></div>
           <div class="cnt-foot">
             <span class="cnt-sub">T:${it.tx} R:${it.rx} D:${it.drop}</span>
-            ${toggleBtn}
+            <span style="display:inline-flex;gap:3px;align-items:center;">${capBtn}${toggleBtn}</span>
           </div>
         </div>`;
       }).join("");
     } catch (_) {}
   }
+
+  // ==================== 实时抓包与协议报文分析器 ====================
+  document.getElementById("toggleCapDrawerBtn").addEventListener("click", () => {
+    capDrawer.classList.toggle("open");
+  });
+
+  document.getElementById("capPresetBar").addEventListener("click", (e) => {
+    const btn = e.target.closest(".cap-preset-btn");
+    if (!btn) return;
+    document.querySelectorAll(".cap-preset-btn").forEach(b => b.classList.remove("active"));
+    btn.classList.add("active");
+    document.getElementById("capBpfInput").value = btn.getAttribute("data-bpf") || "";
+  });
+
+  window.__quickCapCard = async (scope, ifname) => {
+    capDrawer.classList.add("open");
+    if (capState.running && capState.scope === scope && capState.ifname === ifname) {
+      await stopPacketCapture();
+      capDrawer.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      return;
+    }
+    if ([...capScopeSel.options].some(o => o.value === scope)) {
+      capScopeSel.value = scope;
+      populateCapIfaceDropdown();
+    }
+    if ([...capIfaceSel.options].some(o => o.value === ifname)) {
+      capIfaceSel.value = ifname;
+    }
+    await startPacketCapture();
+    capDrawer.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  };
+
+  async function startPacketCapture() {
+    const scope = capScopeSel.value;
+    const ifname = capIfaceSel.value;
+    if (!scope || !ifname) return alert("请先选择抓包节点空间与接口");
+
+    const bpf = document.getElementById("capBpfInput").value.trim();
+    const maxPkts = parseInt(document.getElementById("capMaxPktsSel").value || "500", 10);
+    const durSec = parseInt(document.getElementById("capDurSel").value || "60", 10);
+
+    const startBtn = document.getElementById("capStartBtn");
+    startBtn.disabled = true;
+    try {
+      const resp = await fetch("/api/capture/start", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          scope,
+          ifname,
+          bpf_filter: bpf,
+          max_packets: maxPkts,
+          duration_sec: durSec
+        })
+      });
+      const data = await resp.json();
+      if (!data.ok) {
+        alert("启动抓包失败：\n" + (data.error || "未知错误"));
+        startBtn.disabled = false;
+        return;
+      }
+      capState = {
+        sessionId: data.session_id,
+        running: true,
+        scope,
+        ifname,
+        total: 0,
+        hasPcap: false,
+        protoCounts: {},
+        packets: [],
+        selectedNo: 0,
+        protoFilter: ""
+      };
+      document.getElementById("capDetailGrid").style.display = "none";
+      renderCapPacketTable();
+      renderCapProtoPills();
+      await pollCaptureStatus();
+      fetchCounters();
+      lastLogSig = "";
+      fetchLogs(true);
+    } catch (err) {
+      alert("抓包请求异常: " + err);
+      startBtn.disabled = false;
+    }
+  }
+
+  async function stopPacketCapture() {
+    try {
+      await fetch("/api/capture/stop", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}"
+      });
+      await pollCaptureStatus();
+      fetchCounters();
+      lastLogSig = "";
+      fetchLogs(true);
+    } catch (_) {}
+  }
+
+  async function clearPacketCapture() {
+    try {
+      await fetch("/api/capture/clear", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}"
+      });
+    } catch (_) {}
+    capState = {
+      sessionId: 0,
+      running: false,
+      scope: "",
+      ifname: "",
+      total: 0,
+      hasPcap: false,
+      protoCounts: {},
+      packets: [],
+      selectedNo: 0,
+      protoFilter: ""
+    };
+    document.getElementById("capStatusText").textContent = "已清空抓包缓存 — 可随时重新开始抓包";
+    document.getElementById("capCmdHint").style.display = "none";
+    document.getElementById("capStartBtn").disabled = false;
+    document.getElementById("capStopBtn").disabled = true;
+    document.getElementById("capDownloadBtn").disabled = true;
+    capHeaderBadge.style.display = "none";
+    document.getElementById("capDetailGrid").style.display = "none";
+    renderCapProtoPills();
+    renderCapPacketTable();
+    fetchCounters();
+  }
+
+  document.getElementById("capStartBtn").addEventListener("click", startPacketCapture);
+  document.getElementById("capStopBtn").addEventListener("click", stopPacketCapture);
+  document.getElementById("capClearBtn").addEventListener("click", clearPacketCapture);
+  document.getElementById("capDownloadBtn").addEventListener("click", () => {
+    window.location.href = "/api/capture/download?t=" + Date.now();
+  });
+  document.getElementById("capSearchInput").addEventListener("input", renderCapPacketTable);
+
+  function fmtCapBytes(n) {
+    if (!n || n < 1024) return (n || 0) + " B";
+    if (n < 1048576) return (n / 1024).toFixed(1) + " KB";
+    return (n / 1048576).toFixed(2) + " MB";
+  }
+
+  async function pollCaptureStatus() {
+    try {
+      const afterIdx = capState.packets.length;
+      const resp = await fetch("/api/capture/status?after_idx=" + afterIdx);
+      const st = await resp.json();
+      if (!st.ok) return;
+
+      // 若后端开启了新会话（如多标签页切换），重置本地列表重新同步
+      if (st.session_id !== capState.sessionId) {
+        capState.sessionId = st.session_id;
+        capState.packets = [];
+        capState.selectedNo = 0;
+        if (st.session_id > 0 && afterIdx > 0) {
+          return pollCaptureStatus();
+        }
+      }
+
+      const prevRunning = capState.running;
+      capState.running = !!st.running;
+      capState.scope = st.scope || "";
+      capState.ifname = st.ifname || "";
+      capState.total = st.total_packets || 0;
+      capState.hasPcap = !!st.has_pcap;
+      capState.protoCounts = st.proto_counts || {};
+
+      document.getElementById("capStartBtn").disabled = capState.running;
+      document.getElementById("capStopBtn").disabled = !capState.running;
+      document.getElementById("capDownloadBtn").disabled = !capState.hasPcap;
+
+      const cmdHint = document.getElementById("capCmdHint");
+      if (st.cmd) {
+        cmdHint.textContent = st.cmd;
+        cmdHint.style.display = "inline-block";
+      } else {
+        cmdHint.style.display = "none";
+      }
+
+      const statusEl = document.getElementById("capStatusText");
+      if (capState.running) {
+        statusEl.innerHTML = `<span style="color:#0e7c66;">● 正在抓包 <b>${escHtml(st.scope)}/${escHtml(st.ifname)}</b></span> · 已运行 ${st.elapsed_sec}s / ${st.duration_sec}s · 已捕获 <b>${st.total_packets}</b> / ${st.max_packets} 包 (${fmtCapBytes(st.file_bytes)})`;
+        capHeaderBadge.style.display = "inline-block";
+        capHeaderBadge.className = "tf-status running";
+        capHeaderBadge.textContent = `🦈 抓包中: ${st.scope}/${st.ifname} (${st.total_packets}包)`;
+      } else if (st.session_id > 0) {
+        statusEl.innerHTML = `<span style="color:#5f3dc4;">⏹ 抓包已完成 (${escHtml(st.stop_reason || '已停止')})</span> · 目标 <b>${escHtml(st.scope)}/${escHtml(st.ifname)}</b> · 共 <b>${st.total_packets}</b> 包 (${fmtCapBytes(st.file_bytes)})`;
+        capHeaderBadge.style.display = "inline-block";
+        capHeaderBadge.className = "tf-status";
+        capHeaderBadge.textContent = `🦈 最近抓包: ${st.total_packets}包`;
+      } else {
+        capHeaderBadge.style.display = "none";
+      }
+
+      const incoming = st.new_packets || [];
+      if (incoming.length > 0) {
+        capState.packets.push(...incoming);
+        renderCapProtoPills();
+        renderCapPacketTable();
+        // 自动选中首个捕获到的包，立刻展示下方的协议树和 Hex 面板
+        if (!capState.selectedNo && capState.packets.length > 0) {
+          window.__selectCapPkt(capState.packets[0].no);
+        }
+        if (document.getElementById("capAutoScrollChk").checked) {
+          const wrap = document.getElementById("capTableWrap");
+          wrap.scrollTop = wrap.scrollHeight;
+        }
+      } else if (prevRunning !== capState.running) {
+        renderCapProtoPills();
+        fetchCounters();
+      }
+    } catch (_) {}
+  }
+
+  function renderCapProtoPills() {
+    const box = document.getElementById("capProtoPills");
+    const entries = Object.entries(capState.protoCounts || {}).sort((a, b) => b[1] - a[1]);
+    if (!entries.length) {
+      box.innerHTML = "";
+      return;
+    }
+    let html = `<span class="cap-proto-pill ${capState.protoFilter === '' ? 'active' : ''}" onclick="window.__setCapProtoFilter('')">全部 (${capState.packets.length})</span>`;
+    entries.forEach(([proto, cnt]) => {
+      const act = capState.protoFilter === proto ? "active" : "";
+      html += `<span class="cap-proto-pill ${act}" onclick="window.__setCapProtoFilter('${escHtml(proto)}')">${escHtml(proto)} (${cnt})</span>`;
+    });
+    box.innerHTML = html;
+  }
+
+  window.__setCapProtoFilter = (proto) => {
+    capState.protoFilter = proto;
+    renderCapProtoPills();
+    renderCapPacketTable();
+  };
+
+  function renderCapPacketTable() {
+    const tbody = document.getElementById("capTableBody");
+    const kw = (document.getElementById("capSearchInput").value || "").trim().toLowerCase();
+    const pFilter = capState.protoFilter;
+
+    const filtered = capState.packets.filter(p => {
+      if (pFilter && p.proto !== pFilter) return false;
+      if (!kw) return true;
+      const hay = `${p.no} ${p.iface} ${p.dir} ${p.src} ${p.dst} ${p.proto} ${p.vlan} ${p.info}`.toLowerCase();
+      return hay.includes(kw);
+    });
+
+    if (!filtered.length) {
+      const msg = capState.packets.length
+        ? "当前协议/关键字过滤条件下无匹配报文"
+        : (capState.running ? "⏳ 正在监听网卡报文，请触发实验流量（如 Ping / 发流 / 断线触发 LACP 或路由收敛）..." : "暂无抓包数据 — 点击监控卡片上的「🦈抓包」或「▶ 开始抓包」即可实时捕获实验报文");
+      tbody.innerHTML = `<tr><td colspan="9" style="text-align:center;color:#94a3b8;padding:18px;">${msg}</td></tr>`;
+      return;
+    }
+
+    tbody.innerHTML = filtered.map(p => {
+      const selCls = p.no === capState.selectedNo ? " selected" : "";
+      const dirBadge = p.dir ? `<span style="color:${p.dir === 'TX' ? '#0e7c66' : '#1f6feb'};font-weight:700;">${escHtml(p.dir)}</span> ` : "";
+      return `<tr class="pkt-${escHtml(p.color || 'other')}${selCls}" data-pktno="${p.no}" onclick="window.__selectCapPkt(${p.no})">
+        <td>${p.no}</td>
+        <td>${p.ts_rel.toFixed(6)}</td>
+        <td>${dirBadge}${escHtml(p.iface || '-')}</td>
+        <td>${escHtml(p.src)}</td>
+        <td>${escHtml(p.dst)}</td>
+        <td><span class="proto-tag">${escHtml(p.proto)}</span></td>
+        <td>${escHtml(p.vlan || '-')}</td>
+        <td>${p.len}</td>
+        <td class="col-info">${escHtml(p.info)}</td>
+      </tr>`;
+    }).join("");
+  }
+
+  window.__selectCapPkt = (pktNo) => {
+    capState.selectedNo = pktNo;
+    document.querySelectorAll("#capTableBody tr").forEach(tr => {
+      tr.classList.toggle("selected", parseInt(tr.getAttribute("data-pktno") || "0", 10) === pktNo);
+    });
+    const pkt = capState.packets.find(x => x.no === pktNo);
+    const grid = document.getElementById("capDetailGrid");
+    if (!pkt) {
+      grid.style.display = "none";
+      return;
+    }
+    grid.style.display = "grid";
+    const treeEl = document.getElementById("capLayerTree");
+    treeEl.innerHTML = (pkt.layers || []).map((ly, idx) => `
+      <div class="cap-layer-item">
+        <div class="cap-layer-hdr" onclick="this.nextElementSibling.style.display = this.nextElementSibling.style.display === 'none' ? 'block' : 'none'">
+          <span>▾ ${escHtml(ly.title)}</span>
+          <span style="font-size:10.5px;color:#64748b;">Layer ${idx + 1}</span>
+        </div>
+        <div class="cap-layer-fields">
+          ${(ly.fields || []).map(f => `<div>• ${escHtml(f)}</div>`).join("")}
+        </div>
+      </div>
+    `).join("");
+    document.getElementById("capHexBox").textContent = pkt.hex || "";
+  };
 
   window.__delCard = (scope, ifname) => removeMonitorTarget(scope, ifname);
   window.__setLink = async (scope, ifname, state) => {
@@ -3900,9 +4380,15 @@ INDEX_HTML = r"""<!DOCTYPE html>
   refreshEnvironment();
   fetchTopology();
   fetchLogs(true);
+  pollCaptureStatus();
   setInterval(() => { if (liveOn) fetchCounters(); }, 1000);
   setInterval(() => { if (liveOn) fetchTopology(); }, 2000);
   setInterval(() => { if (liveOn) fetchLogs(false); }, 1500);
+  setInterval(() => {
+    if (capState.running || capDrawer.classList.contains("open")) {
+      pollCaptureStatus();
+    }
+  }, 800);
   setInterval(() => {
     if (!liveOn) return;
     const routingPane = document.getElementById("btab-routing");
@@ -3950,6 +4436,20 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             self._send_json(query_logs(params))
         elif parsed.path == "/api/traffic/status":
             self._send_json({"ok": True, **TRAFFIC_MGR.status()})
+        elif parsed.path == "/api/capture/status":
+            after_idx = int(params.get("after_idx", ["0"])[0] or 0)
+            self._send_json(PCAP_MGR.status(after_idx=after_idx))
+        elif parsed.path == "/api/capture/download":
+            try:
+                fname, pcap_bytes = PCAP_MGR.get_pcap_download()
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "application/vnd.tcpdump.pcap")
+                self.send_header("Content-Disposition", f'attachment; filename="{fname}"')
+                self.send_header("Content-Length", str(len(pcap_bytes)))
+                self.end_headers()
+                self.wfile.write(pcap_bytes)
+            except Exception as e:
+                self._send_json({"ok": False, "error": str(e)}, HTTPStatus.NOT_FOUND)
         elif parsed.path == "/api/topo":
             self._send_json(topo_builder.discover_topology())
         elif parsed.path == "/api/topo/l2":
@@ -3982,6 +4482,12 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 self._send_json(TRAFFIC_MGR.start(body))
             elif parsed.path == "/api/traffic/stop":
                 self._send_json(TRAFFIC_MGR.stop())
+            elif parsed.path == "/api/capture/start":
+                self._send_json(PCAP_MGR.start(body))
+            elif parsed.path == "/api/capture/stop":
+                self._send_json(PCAP_MGR.stop())
+            elif parsed.path == "/api/capture/clear":
+                self._send_json(PCAP_MGR.clear())
             elif parsed.path == "/api/link":
                 res = set_link_state(
                     str(body.get("scope", "")),
@@ -4166,6 +4672,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 clear_first = bool(body.get("clear_first", True))
                 if clear_first:
                     TRAFFIC_MGR.stop()
+                    PCAP_MGR.stop()
                 self._send_json(topo_builder.load_topology_template(
                     str(body.get("id", "")),
                     clear_first=clear_first,
@@ -4179,6 +4686,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 only_nodes = body.get("only_nodes")
                 if not only_nodes:
                     TRAFFIC_MGR.stop()
+                    PCAP_MGR.stop()
                 self._send_json(topo_builder.clear_topology(
                     only_nodes=only_nodes,
                     auto_backup=True,
@@ -4213,6 +4721,7 @@ def main():
         server.serve_forever()
     except KeyboardInterrupt:
         TRAFFIC_MGR.stop()
+        PCAP_MGR.stop()
         print("\n已停止。")
 
 
