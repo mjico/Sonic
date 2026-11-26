@@ -27,16 +27,16 @@
 
 ## 2. 计划及进展
 
-更新日：**2026-11-20**。证据链指向本仓库已有文档。
+更新日：**2026-11-26**。证据链指向本仓库已有文档与实验脚本。
 
 ### 学习与实验
 
 | 项 | 状态 | 说明 / 证据 | 下一步 |
 |---|---|---|---|
-| 学习 LAG/LACP 协议本身 | 进行中 | 标准文档已收集。从头读太难，用到哪里看哪里，结合 Lab A 实践。 | 非典型场景（切换、增删成员）时回头对照标准。 |
-| 搭建开发测试环境 | 已完成 | WSL Ubuntu-24.04 root ready。自定义内核 `CONFIG_NET_TEAM`。Docker iptables 已关。主要用 ip 模拟网元、发流、统计。 | 维护即可。 |
-| WSL 模拟 LAG/LACP（Lab A） | 已完成 | teamd 2 ports ↔ 2 ports；teamdctl 看协商；发流看计数。手册 `docs/lag-lab.md`。 | — |
-| 非典型业务：切换、增加删除 | 未开始 | Lab A 只覆盖稳态协商和计数。 | 在现有 netns 拓扑上做 member down/up、port add/remove。 |
+| 学习 LAG/LACP 协议本身 | 进行中 | 标准文档已收集。结合 Lab A、LACP 故障倒换（`scripts/lacp-failover-lab.sh`）、二层双交换机 LACP Trunk + VLAN 10/20（`scripts/l2-dc-vlan-lab.sh`）及在线 LACPDU 抓包逐位拆解（Actor/Partner 状态位）边做边看。 | 对照 IEEE 802.3ad 标准进一步验证超时边界与冷热切换细节。 |
+| 搭建开发测试环境 | 已完成 | WSL Ubuntu-24.04 root ready（自定义内核 `CONFIG_NET_TEAM` + FRR 8.4.4 + tcpdump）。已建成通用可视化网络实验工作台（`scripts/wsl-syslog-web.py`、`scripts/net_topo_builder.py`、`scripts/packet_capture.py`、`scripts/traffic-gen.py`）：含无界缩放/回退 SVG 拓扑画布、模板保存/恢复与命令回显、节点/连线/IP与ECMP/LAG与网桥表格化增删改查及依赖拦截、VLAN/VXLAN/VRF/OSPF/BGP 配置、多流发流器、实时 pps 监控及在线抓包协议分析。 | 按需维护与随实验演进。 |
+| WSL 模拟 LAG/LACP（Lab A） | 已完成 | teamd 2 ports ↔ 2 ports；teamdctl 看协商；支持 Web 工作台一键初始化与多流哈希发流统计。手册 `docs/lag-lab.md`、脚本 `scripts/lacp-failover-lab.sh`。 | — |
+| 非典型业务：切换、增加删除 | 部分完成 | 已在 WSL `netns` 环境完成成员口一键 Down/Up 断线倒换、发流秒级收敛观测，以及在 Web 聚合表中动态增删 LAG / Linux 网桥成员口与依赖关系校验。 | 在 Lab B（`docker-sonic-vs`）中继续验证 `teammgrd` / `orchagent` 侧成员增删与切换时序。 |
 | 部署 SONiC 的 LAG/LACP（Lab B） | 未开始 | `docker-sonic-vs:latest` 已加载，容器还没起。对应「Sonic docker 运行镜像部署 Todo」。 | 按手册第 6 节起 vs，走 CLI → Redis 整条链。 |
 
 ### 架构、代码、License
@@ -57,14 +57,14 @@
 | Option 1 vs Option 2 优劣势 | 阻塞 | 没有理解现有软件架构的情况下，很难得出结论。 | Lab B + 消息交互补完后再写对比。 |
 | 问题及我们的价值 | 进行中 | 讲稿 `docs/lag-lacp.pptx` 有场景和实现方式。尚未收成独立结论。 | 和 Option 对比一起写。 |
 | 自研：协议栈 | 未开始 | 目标已记。倾向类似 CLI → DB → 协议进程 → orch → SAI。 | 先吃透 SONiC 这条链。 |
-| 自研：Telemetry / log / Troubleshooting / Alarm | 未开始 | 目标已记，未量化。 | 看 SONiC tlm_teamd、STATE_DB、pmon/telemetry 怎么做再定。 |
-| 自研：性能 / 收敛时间 / Dimension | 未开始 | 目标已记，无数字门槛。 | Lab 做出切换后再测收敛，再写 Dimension。 |
-| 扩展：LLDP、M-LAG、BGP EVPN Multi-Homing | 未开始 | L2 后续需求，当前只做 LAG/LACP。 | Option 选定后再排。 |
+| 自研：Telemetry / log / Troubleshooting / Alarm | 进行中 | 实验工作台已先行落地 Syslog 正则关联追踪、网口实时 TX/RX pps 监控、在线抓包与多协议分层拆解（LACP/VLAN/OSPF/BGP/VXLAN + 导出 `.pcap`）原型；产品侧指标待量化。 | 看 SONiC `tlm_teamd`、`STATE_DB`、pmon/telemetry 怎么做再收敛正式方案。 |
+| 自研：性能 / 收敛时间 / Dimension | 未开始 | 目标已记，无数字门槛。 | 利用现有发流器 + 实时抓包时间戳测切换收敛，再写 Dimension。 |
+| 扩展：LLDP、M-LAG、BGP EVPN Multi-Homing | 未开始 | L2 后续需求，当前只做 LAG/LACP（工作台已具备 OSPF/BGP/VXLAN/LLDP 抓包与基础实验能力）。 | Option 选定后再排。 |
 
-## 3. 当前结论（到 2026-11-20）
+## 3. 当前结论（到 2026-11-26）
 
 - 协议学习走实践，不先通读标准。
-- 最小验证用 WSL + teamd，不编整棵 SONiC。
+- 最小验证用 WSL + teamd，不编整棵 SONiC；已在 WSL 建成完整的通用可视化网络实验工作台（覆盖拓扑编排、模板持久化、L2 VLAN/LAG、L3 ECMP/OSPF/BGP/VXLAN、发流与在线抓包拆解）。
 - SONiC PortChannel 控制面走 Redis 总线；teamd 只覆盖 Linux 侧 LACP，配置和芯片不在 teamd 容器。
 - Option 1 / Option 2 先不拍板。
 - License 用到再拆。
@@ -75,5 +75,7 @@
 |---|---|
 | 2026-11-20 | 建页。把 11 月 18 日需求与仓库真实进度对齐：Lab A 已完成；Lab B / 非典型业务未开始；架构与 clone 部分完成；Option 对比阻塞；License 暂缓。 |
 | 2026-11-23 | 更正：teamsyncd 部署在 teamd 容器，不在 swss 容器（依据 sonic-buildimage supervisord 模板）。已改 swss、teamd、src-overview 页和 PPT 脚本；teamd 页新增“和容器外怎么交互”一节。 |
+| 2026-11-25 | 建成 WSL 通用网络实验工作台（`scripts/wsl-syslog-web.py` + `scripts/net_topo_builder.py`）：新增无界平移缩放 SVG 实时拓扑画布（含 `Ctrl+Z` 布局回退与连通拓扑分组过滤）、多空间多流 UDP 发流器（`scripts/traffic-gen.py`）、LACP 故障倒换脚本（`scripts/lacp-failover-lab.sh`）、二层 VLAN-aware 网桥 Access/Trunk/802.1Q/FDB 及双交换机模板（`scripts/l2-dc-vlan-lab.sh`）、按 `netns` 隔离的 FRR OSPF/BGP 动态路由面板，以及高阶 `ip` 工具箱（ECMP 多下一跳、ARP、VXLAN、VRF、`ip rule` 策略路由）。 |
+| 2026-11-26 | 完善实验工作台运维与排障闭环：① 支持自定义拓扑模板保存/加载恢复（含画布排版状态与底层重建命令完整回显）及带自动备份的一键清空；② 在节点、连线、IP/ECMP 路由、LAG/网桥四个 Tab 页顶部新增元素总览表，支持行内修改/重命名/成员动态增删/删除及上下游依赖关系拦截提示；③ 在接口状态监控中新增实时抓包与多协议深度拆解模块（`scripts/packet_capture.py`，支持单口与 `any` 汇总抓包、BPF 协议快筛、LACP/VLAN/ARP/ICMP/OSPF/BGP/VXLAN 逐层解析、Hex 对照及标准 `.pcap` 导出）。 |
 
 下次更新：只改第 2 节对应行的状态、说明、下一步，并在本表加一行日期。不要另开一份进度文档。
