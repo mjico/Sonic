@@ -726,8 +726,25 @@ INDEX_HTML = r"""<!DOCTYPE html>
           <button id="undoCanvasBtn" disabled title="暂无可回退的画布修改 (快捷键 Ctrl+Z)">↩️ 回退</button>
           <button id="resetLayoutBtn" title="重新自动网格排布节点">📐 自动排布</button>
           <button id="toggleBuilderBtn" class="active">🛠️ 网络搭建工具栏</button>
-          <button id="exportTopoBtn" title="将当前 netns / veth / LAG / Bridge / IP / 路由导出为可重放 Shell 脚本">💾 导出拓扑 .sh</button>
+          <button id="exportTopoBtn" title="将当前 netns / veth / LAG / Bridge / IP / 路由 / FRR 导出为可重放 Shell 脚本">📥 导出 .sh</button>
+          <button id="clearTopoBtn" class="danger" title="一键清理实验拓扑节点（清空前会自动生成备份快照，绝不误删 WSL 宿主机网卡）">🗑️ 一键清空拓扑</button>
         </div>
+      </div>
+
+      <!-- 拓扑模板保存与加载栏 -->
+      <div class="row" style="margin-bottom:10px;padding:7px 10px;background:#f8fafc;border:1px solid var(--border);border-radius:8px;">
+        <label style="color:var(--navy);">💾 保存当前拓扑：</label>
+        <input type="text" id="saveTplNameInput" placeholder="输入模板名，如 Spine-Leaf 实验" style="width:185px;">
+        <label title="勾选后仅保存上方「拓扑分组」当前选中的那一组节点；不勾选则保存当前全部实验节点"><input type="checkbox" id="saveOnlyGroupChk"> 仅存当前分组</label>
+        <button id="saveTopoTplBtn" class="primary">💾 保存模板</button>
+
+        <span style="margin:0 6px;color:#cbd5e1;">|</span>
+
+        <label style="color:var(--navy);">📂 已存模板：</label>
+        <select id="savedTopoTplSel" style="min-width:220px;"><option value="">(暂无已保存的自定义模板)</option></select>
+        <label title="勾选后加载模板前会先清空当前旧实验节点，避免同名冲突；不勾选则在现有环境上增量合并"><input type="checkbox" id="loadClearFirstChk" checked> 清空后加载</label>
+        <button id="loadTopoTplBtn" class="teal">🚀 加载恢复</button>
+        <button id="delTopoTplBtn" class="danger" title="删除选中的已保存模板">删除模板</button>
       </div>
 
       <div class="topo-canvas-wrap" id="topoCanvasWrap">
@@ -1388,7 +1405,15 @@ INDEX_HTML = r"""<!DOCTYPE html>
   }
 
   document.getElementById("applyTplBtn").addEventListener("click", () => {
-    applyTemplate(document.getElementById("tplSelect").value, true);
+    const val = document.getElementById("tplSelect").value;
+    if (val && val.startsWith("saved:")) {
+      const tid = val.slice(6);
+      const sel = document.getElementById("savedTopoTplSel");
+      if (sel) sel.value = tid;
+      loadSavedTemplateById(tid, document.getElementById("loadClearFirstChk").checked);
+      return;
+    }
+    applyTemplate(val, true);
   });
 
   document.getElementById("initLabABtn").addEventListener("click", async (e) => {
@@ -2996,9 +3021,233 @@ INDEX_HTML = r"""<!DOCTYPE html>
     } catch (e) { alert(e.message); }
   };
 
+  // ==================== 自定义拓扑模板保存/加载 与 一键清空拓扑 ====================
+  function captureCurrentUiState() {
+    return {
+      nodePositions: JSON.parse(JSON.stringify(nodePositions || {})),
+      viewTransform: { ...viewTransform },
+      monitored: JSON.parse(JSON.stringify(monitored || [])),
+      trafficForm: {
+        tx_scope: tfTxScope.value,
+        sink_scope: tfSinkScope.value,
+        src_ip: tfSrcIp.value,
+        dst_ip: tfDstIp.value,
+        dst_port: tfDstPort.value,
+        flows: tfFlows.value,
+        pps: tfPps.value,
+        size: tfSize.value
+      }
+    };
+  }
+
+  function applyRestoredUiState(ui) {
+    if (!ui || typeof ui !== "object") return;
+    if (ui.nodePositions && Object.keys(ui.nodePositions).length > 0) {
+      if (Object.keys(nodePositions).length > 0) {
+        pushCanvasHistory(JSON.parse(JSON.stringify(nodePositions)), { ...viewTransform }, "加载模板前");
+      }
+      nodePositions = { ...nodePositions, ...ui.nodePositions };
+      savePositions();
+    }
+    if (ui.viewTransform && typeof ui.viewTransform.scale === "number") {
+      viewTransform = { ...ui.viewTransform };
+    }
+    if (Array.isArray(ui.monitored) && ui.monitored.length > 0) {
+      monitored = ui.monitored;
+      saveMonitored();
+    }
+    if (ui.trafficForm) {
+      const tf = ui.trafficForm;
+      if (tf.src_ip !== undefined) tfSrcIp.value = tf.src_ip;
+      if (tf.dst_ip) tfDstIp.value = tf.dst_ip;
+      if (tf.dst_port) tfDstPort.value = tf.dst_port;
+      if (tf.flows) tfFlows.value = tf.flows;
+      if (tf.pps) tfPps.value = tf.pps;
+      if (tf.size) tfSize.value = tf.size;
+      setTimeout(() => {
+        if (tf.tx_scope && [...tfTxScope.options].some(o => o.value === tf.tx_scope)) tfTxScope.value = tf.tx_scope;
+        if (tf.sink_scope && [...tfSinkScope.options].some(o => o.value === tf.sink_scope)) tfSinkScope.value = tf.sink_scope;
+      }, 150);
+    }
+  }
+
+  async function refreshSavedTemplates(selectIdAfter = "") {
+    try {
+      const resp = await fetch("/api/topo/templates");
+      const data = await resp.json();
+      if (!data.ok) return;
+      const list = data.templates || [];
+      const sel = document.getElementById("savedTopoTplSel");
+      const prev = selectIdAfter || sel.value;
+      if (!list.length) {
+        sel.innerHTML = `<option value="">(暂无已保存的自定义模板)</option>`;
+      } else {
+        sel.innerHTML = list.map(t => {
+          const stat = `(${t.node_count}节点/${t.link_count}线)`;
+          return `<option value="${escHtml(t.id)}">${escHtml(t.name)} ${escHtml(stat)}</option>`;
+        }).join("");
+        if (list.some(t => t.id === prev)) sel.value = prev;
+      }
+
+      // 同步更新顶部快速模板下拉框中的自定义模板分组
+      const topSel = document.getElementById("tplSelect");
+      const oldGrp = topSel.querySelector("optgroup[data-custom-tpls]");
+      if (oldGrp) oldGrp.remove();
+      const userTpls = list.filter(t => !t.is_auto_backup);
+      if (userTpls.length > 0) {
+        const grp = document.createElement("optgroup");
+        grp.label = "📂 我保存的拓扑模板 (点击加载配置即重建)";
+        grp.dataset.customTpls = "1";
+        userTpls.forEach(t => {
+          const opt = document.createElement("option");
+          opt.value = "saved:" + t.id;
+          opt.textContent = `自定义：${t.name} (${t.node_count}节点)`;
+          grp.appendChild(opt);
+        });
+        topSel.appendChild(grp);
+      }
+    } catch (_) {}
+  }
+
+  document.getElementById("saveTopoTplBtn").addEventListener("click", async (e) => {
+    const nameInput = document.getElementById("saveTplNameInput");
+    const name = nameInput.value.trim();
+    if (!name) {
+      nameInput.focus();
+      return alert("请先输入要保存的模板名称（例如：Spine-Leaf OSPF 实验）");
+    }
+    const onlyGrp = document.getElementById("saveOnlyGroupChk").checked;
+    const grpVal = document.getElementById("topoGroupSel").value;
+    let onlyNodes = null;
+    if (onlyGrp && grpVal && grpVal !== "all") {
+      onlyNodes = grpVal.split(",").filter(Boolean);
+    }
+    const btn = e.target;
+    btn.disabled = true;
+    btn.textContent = "保存中...";
+    try {
+      const res = await postJson("/api/topo/templates/save", {
+        name,
+        only_nodes: onlyNodes,
+        ui_state: captureCurrentUiState()
+      });
+      await refreshSavedTemplates(res.id);
+      showCmdEcho(`✅ 已保存拓扑模板《${res.name}》`, `包含 ${res.node_count} 个节点、${res.link_count} 条连线及当前画布排版坐标。\n离线脚本文件已同步写入: ${res.sh_path}`);
+      lastLogSig = "";
+      fetchLogs(true);
+    } catch (err) {
+      alert("保存失败: " + err.message);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "💾 保存模板";
+    }
+  });
+
+  async function loadSavedTemplateById(tplId, clearFirst) {
+    if (!tplId) return alert("请先选择一个已保存的模板");
+    const btn = document.getElementById("loadTopoTplBtn");
+    btn.disabled = true;
+    btn.textContent = "恢复拓扑中...";
+    try {
+      const res = await postJson("/api/topo/templates/load", {
+        id: tplId,
+        clear_first: clearFirst,
+        current_ui_state: captureCurrentUiState()
+      });
+      if (clearFirst) {
+        document.getElementById("topoGroupSel").value = "all";
+        nodePositions = {};
+      }
+      applyRestoredUiState(res.ui_state);
+      await refreshSavedTemplates(tplId);
+      await refreshEnvironment();
+      await fetchTopology();
+      if (!res.ui_state || !res.ui_state.nodePositions || !Object.keys(res.ui_state.nodePositions).length) {
+        fitTopoToView(true);
+      }
+      showCmdEcho(`✅ 已恢复拓扑模板《${res.name}》`, res.output || "恢复完成");
+      lastLogSig = "";
+      fetchLogs(true);
+    } catch (err) {
+      alert("加载模板失败: " + err.message);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "🚀 加载恢复";
+    }
+  }
+
+  document.getElementById("loadTopoTplBtn").addEventListener("click", () => {
+    const tid = document.getElementById("savedTopoTplSel").value;
+    const clearFirst = document.getElementById("loadClearFirstChk").checked;
+    loadSavedTemplateById(tid, clearFirst);
+  });
+
+  document.getElementById("delTopoTplBtn").addEventListener("click", async () => {
+    const sel = document.getElementById("savedTopoTplSel");
+    const tid = sel.value;
+    if (!tid) return alert("没有选中的模板");
+    const txt = sel.options[sel.selectedIndex] ? sel.options[sel.selectedIndex].textContent : tid;
+    if (!confirm(`确定要永久删除模板「${txt}」吗？`)) return;
+    try {
+      await postJson("/api/topo/templates/delete", { id: tid });
+      await refreshSavedTemplates();
+      showCmdEcho("已删除模板", `已移除模板 ${txt}`);
+    } catch (err) {
+      alert("删除失败: " + err.message);
+    }
+  });
+
+  document.getElementById("clearTopoBtn").addEventListener("click", async (e) => {
+    const grpSel = document.getElementById("topoGroupSel");
+    const grpVal = grpSel.value;
+    let onlyNodes = null;
+    let msg = "确定要【一键清空全部实验拓扑】吗？\n\n• 将停止发流并清理所有自定义 netns 节点、veth、LAG 与 FRR 进程\n• 不会影响 WSL 本机 eth0/docker0 及运行中的 Docker 容器\n• 系统会在清空前自动保存一份「[自动备份] 上次清空前快照」，随时可一键恢复！";
+    if (grpVal && grpVal !== "all") {
+      const grpTxt = grpSel.options[grpSel.selectedIndex] ? grpSel.options[grpSel.selectedIndex].textContent : grpVal;
+      const onlyCurrent = confirm(`当前你选中了分组「${grpTxt}」。\n\n点击【确定】仅清空该分组节点（保留其它拓扑组）；\n点击【取消】放弃本次操作（如需清空全部，请先把拓扑分组切回“全部拓扑”）。`);
+      if (!onlyCurrent) return;
+      onlyNodes = grpVal.split(",").filter(Boolean);
+    } else {
+      if (!confirm(msg)) return;
+    }
+
+    const btn = e.target;
+    btn.disabled = true;
+    btn.textContent = "清空中...";
+    try {
+      const res = await postJson("/api/topo/clear", {
+        only_nodes: onlyNodes,
+        ui_state: captureCurrentUiState()
+      });
+      if (!onlyNodes) {
+        if (Object.keys(nodePositions).length > 0) {
+          pushCanvasHistory(JSON.parse(JSON.stringify(nodePositions)), { ...viewTransform }, "清空拓扑前");
+        }
+        nodePositions = {};
+        localStorage.removeItem(POS_STORAGE_KEY);
+      }
+      document.getElementById("topoGroupSel").value = "all";
+      await refreshSavedTemplates();
+      await refreshEnvironment();
+      await fetchTopology();
+      showCmdEcho(
+        `🗑️ 已清空 ${res.removed_count} 个实验节点` + (res.backed_up ? "（已自动生成清空前备份快照）" : ""),
+        res.cmds
+      );
+      lastLogSig = "";
+      fetchLogs(true);
+    } catch (err) {
+      alert("清空失败: " + err.message);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "🗑️ 一键清空拓扑";
+    }
+  });
+
   // 启动加载
   syncUndoStorageAndBtn();
   loadMonitored();
+  refreshSavedTemplates();
   refreshEnvironment();
   fetchTopology();
   fetchLogs(true);
@@ -3063,6 +3312,8 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         elif parsed.path == "/api/topo/frr":
             sc = params.get("scope", [""])[0]
             self._send_json(topo_builder.query_frr_status(sc))
+        elif parsed.path == "/api/topo/templates":
+            self._send_json(topo_builder.list_saved_templates())
         elif parsed.path == "/api/topo/export":
             script_body = topo_builder.export_topology_script().encode("utf-8")
             self.send_response(HTTPStatus.OK)
@@ -3224,6 +3475,34 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 self._send_json(topo_builder.run_frr_vtysh(
                     str(body.get("scope", "")),
                     str(body.get("cli", "")),
+                ))
+            elif parsed.path == "/api/topo/templates/save":
+                self._send_json(topo_builder.save_topology_template(
+                    str(body.get("name", "")),
+                    only_nodes=body.get("only_nodes"),
+                    ui_state=body.get("ui_state"),
+                ))
+            elif parsed.path == "/api/topo/templates/load":
+                clear_first = bool(body.get("clear_first", True))
+                if clear_first:
+                    TRAFFIC_MGR.stop()
+                self._send_json(topo_builder.load_topology_template(
+                    str(body.get("id", "")),
+                    clear_first=clear_first,
+                    current_ui_state=body.get("current_ui_state"),
+                ))
+            elif parsed.path == "/api/topo/templates/delete":
+                self._send_json(topo_builder.delete_topology_template(
+                    str(body.get("id", "")),
+                ))
+            elif parsed.path == "/api/topo/clear":
+                only_nodes = body.get("only_nodes")
+                if not only_nodes:
+                    TRAFFIC_MGR.stop()
+                self._send_json(topo_builder.clear_topology(
+                    only_nodes=only_nodes,
+                    auto_backup=True,
+                    ui_state=body.get("ui_state"),
                 ))
             else:
                 self._send_json({"ok": False, "error": "未知接口"}, HTTPStatus.NOT_FOUND)

@@ -1362,56 +1362,92 @@ def query_frr_status(scope: str) -> dict:
     }
 
 
-def export_topology_script() -> str:
-    """将当前实时扫描到的 netns / bridge / team LAG / veth / IP / 静态路由导出为可重放的 .sh 脚本"""
+def export_topology_script(only_nodes: list[str] | None = None) -> str:
+    """将当前实时扫描到的 netns / bridge / team LAG / veth / IP / 路由 / FRR 导出为可重放的 .sh 脚本"""
     topo = discover_topology()
+    allowed = set(only_nodes) if only_nodes else None
+
+    sel_nodes = [
+        n for n in topo["nodes"]
+        if (allowed is None or n["id"] in allowed or n["id"] == "host")
+    ]
+    sel_node_ids = {n["id"] for n in sel_nodes}
+    sel_links = [
+        lk for lk in topo["links"]
+        if lk["a"]["node"] in sel_node_ids and lk["b"]["node"] in sel_node_ids
+        and (allowed is None or lk["a"]["node"] in allowed or lk["b"]["node"] in allowed)
+    ]
+
     lines = [
         "#!/bin/bash",
         "# 由 WSL 网络实验工作台自动导出的拓扑重建脚本",
         "set -euo pipefail",
         "",
-        "killall teamd 2>/dev/null || true",
-        "echo '>>> 1. 创建网络命名空间...'",
+        "echo '>>> 1. 清理同名旧节点并创建网络命名空间...'",
     ]
-    for n in topo["nodes"]:
+    for n in sel_nodes:
         if n["type"] == "netns":
             ns = shlex.quote(n["name"])
+            lines.append(f"pids=$(ip netns pids {ns} 2>/dev/null || true); [ -n \"$pids\" ] && kill $pids 2>/dev/null || true")
+            lines.append(f"rm -rf /var/run/frr/{ns} /etc/frr/{ns}")
             lines.append(f"ip netns del {ns} 2>/dev/null || true")
             lines.append(f"ip netns add {ns}")
             lines.append(f"ip netns exec {ns} ip link set lo up")
 
-    lines.append("\necho '>>> 2. 创建 veth 虚拟网线连线...'")
-    for lk in topo["links"]:
+    lines.append("\necho '>>> 2. 创建 veth 虚拟网线连线 (使用临时名防 eth0 撞名)...'")
+    for idx, lk in enumerate(sel_links, start=1):
         a, b = lk["a"], lk["b"]
         if a["node"].startswith("docker:") or b["node"].startswith("docker:"):
             lines.append(f"# 跳过容器动态连线: {a['node']}/{a['ifname']} <-> {b['node']}/{b['ifname']}")
             continue
+        ta, tb = f"_tva{idx}", f"_tvb{idx}"
         ia, ib = shlex.quote(a["ifname"]), shlex.quote(b["ifname"])
-        lines.append(f"ip link add {ia} type veth peer name {ib}")
+        if a["node"] == "host":
+            lines.append(f"ip link del dev {ia} 2>/dev/null || true")
+        if b["node"] == "host":
+            lines.append(f"ip link del dev {ib} 2>/dev/null || true")
+        lines.append(f"ip link add {ta} type veth peer name {tb}")
+
         if a["node"].startswith("netns:"):
             nsa = shlex.quote(a["node"].split(":", 1)[1])
-            lines.append(f"ip link set {ia} netns {nsa}")
+            lines.append(f"ip link set dev {ta} netns {nsa}")
+            lines.append(f"ip netns exec {nsa} ip link set dev {ta} name {ia}")
+        else:
+            lines.append(f"ip link set dev {ta} name {ia}")
+
         if b["node"].startswith("netns:"):
             nsb = shlex.quote(b["node"].split(":", 1)[1])
-            lines.append(f"ip link set {ib} netns {nsb}")
+            lines.append(f"ip link set dev {tb} netns {nsb}")
+            lines.append(f"ip netns exec {nsb} ip link set dev {tb} name {ib}")
+        else:
+            lines.append(f"ip link set dev {tb} name {ib}")
 
     host_veth_ifaces = set()
-    for lk in topo["links"]:
+    for lk in sel_links:
         if lk["a"]["node"] == "host":
             host_veth_ifaces.add(lk["a"]["ifname"])
         if lk["b"]["node"] == "host":
             host_veth_ifaces.add(lk["b"]["ifname"])
 
     lines.append("\necho '>>> 3. 配置网桥 / LACP 聚合口 / 接口状态与 IP 地址...'")
-    for n in topo["nodes"]:
+    for n in sel_nodes:
         if n["type"] == "docker":
             continue
         if n["type"] == "host":
             # 保护 WSL 本机 eth0/docker0，仅导出与实验 veth 相关的本机接口
             target_ifaces = [i for i in n["ifaces"] if i["ifname"] in host_veth_ifaces]
+            if not target_ifaces:
+                continue
         else:
             target_ifaces = n["ifaces"]
         pfx = f"ip netns exec {shlex.quote(n['name'])} " if n["type"] == "netns" else ""
+
+        if n["type"] == "netns":
+            adv = query_ip_adv(n["id"])
+            if (adv.get("sysctls") or {}).get("ip_forward") == 1:
+                lines.append(f"{pfx}sysctl -w net.ipv4.ip_forward=1 >/dev/null")
+            if (adv.get("sysctls") or {}).get("ecmp_l4_hash") == 1:
+                lines.append(f"{pfx}sysctl -w net.ipv4.fib_multipath_hash_policy=1 >/dev/null")
 
         # 先建 bridge 和 team
         for iface in target_ifaces:
@@ -1421,6 +1457,7 @@ def export_topology_script() -> str:
                 lines.append(f"{pfx}ip link add name {ifn} type bridge{vf}")
                 lines.append(f"{pfx}ip link set dev {ifn} up")
             elif iface["kind"] == "team":
+                lines.append(f"rm -f /var/run/teamd/{ifn}.pid /var/run/teamd/{ifn}.sock")
                 members = [m["ifname"] for m in target_ifaces if m.get("master") == iface["ifname"]]
                 for m in members:
                     lines.append(f"{pfx}ip link set dev {shlex.quote(m)} down")
@@ -1512,3 +1549,280 @@ def export_topology_script() -> str:
 
     lines.append("\necho '[OK] 拓扑恢复完成！'")
     return "\n".join(lines) + "\n"
+
+
+# ==================== 自定义拓扑模板保存/加载 与 一键清空拓扑 ====================
+TEMPLATES_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "templates", "topologies"))
+AUTO_BACKUP_ID = "_auto_backup_before_clear"
+
+
+def _ensure_tpl_dir():
+    os.makedirs(TEMPLATES_DIR, exist_ok=True)
+
+
+def list_saved_templates() -> dict:
+    _ensure_tpl_dir()
+    items = []
+    for fn in os.listdir(TEMPLATES_DIR):
+        if not fn.endswith(".json"):
+            continue
+        fpath = os.path.join(TEMPLATES_DIR, fn)
+        try:
+            with open(fpath, "r", encoding="utf-8") as f:
+                meta = json.load(f)
+            tid = meta.get("id") or fn[:-5]
+            items.append({
+                "id": tid,
+                "name": meta.get("name", tid),
+                "node_count": meta.get("node_count", 0),
+                "link_count": meta.get("link_count", 0),
+                "nodes_preview": meta.get("nodes_preview", ""),
+                "updated_at": meta.get("updated_at", ""),
+                "is_auto_backup": bool(meta.get("is_auto_backup", tid == AUTO_BACKUP_ID)),
+            })
+        except Exception:
+            continue
+
+    # 普通模板按时间倒序排前面，自动备份排在最后
+    items.sort(key=lambda x: (1 if x["is_auto_backup"] else 0, ""), reverse=False)
+    user_items = sorted([x for x in items if not x["is_auto_backup"]], key=lambda x: x["updated_at"], reverse=True)
+    backup_items = [x for x in items if x["is_auto_backup"]]
+    return {"ok": True, "templates": user_items + backup_items}
+
+
+def save_topology_template(
+    name: str,
+    only_nodes: list[str] | None = None,
+    ui_state: dict | None = None,
+    tpl_id_override: str = "",
+    is_auto_backup: bool = False,
+) -> dict:
+    import time as _time
+
+    _ensure_tpl_dir()
+    disp_name = (name or "").strip()
+    if not disp_name:
+        raise ValueError("请输入要保存的模板名称")
+    if len(disp_name) > 80:
+        raise ValueError("模板名称过长 (最多 80 字符)")
+
+    topo = discover_topology()
+    allowed = set(only_nodes) if only_nodes else None
+    ns_nodes = [
+        n for n in topo["nodes"]
+        if n["type"] == "netns" and (allowed is None or n["id"] in allowed)
+    ]
+    sel_ids = {n["id"] for n in ns_nodes} | {"host"}
+    sel_links = [
+        lk for lk in topo["links"]
+        if lk["a"]["node"] in sel_ids and lk["b"]["node"] in sel_ids
+        and (allowed is None or lk["a"]["node"] in allowed or lk["b"]["node"] in allowed)
+    ]
+
+    if not ns_nodes and not sel_links:
+        raise ValueError("当前没有可保存的自定义实验节点或连线")
+
+    # 若未指定 override，检查是否已有同名模板（同名则原地更新，避免重复堆积）
+    tpl_id = ""
+    if tpl_id_override:
+        tpl_id = _check_name(tpl_id_override, "模板 ID")
+    else:
+        for fn in os.listdir(TEMPLATES_DIR):
+            if fn.endswith(".json") and fn != f"{AUTO_BACKUP_ID}.json":
+                try:
+                    old = json.load(open(os.path.join(TEMPLATES_DIR, fn), "r", encoding="utf-8"))
+                    if old.get("name") == disp_name:
+                        tpl_id = old.get("id") or fn[:-5]
+                        break
+                except Exception:
+                    pass
+        if not tpl_id:
+            ascii_part = re.sub(r"[^a-zA-Z0-9_-]+", "-", disp_name).strip("-").lower()[:28]
+            stamp = _time.strftime("%m%d_%H%M%S")
+            tpl_id = f"{ascii_part}_{stamp}" if ascii_part else f"topo_{stamp}"
+
+    script_text = export_topology_script(only_nodes=only_nodes)
+
+    # 若仅保存分组，过滤只保留相关的 nodePositions
+    clean_ui = dict(ui_state or {})
+    if allowed and isinstance(clean_ui.get("nodePositions"), dict):
+        clean_ui["nodePositions"] = {
+            k: v for k, v in clean_ui["nodePositions"].items()
+            if k in allowed or k == "host"
+        }
+
+    preview = ", ".join(n["name"] for n in ns_nodes[:5]) + ("..." if len(ns_nodes) > 5 else "")
+    now_str = _time.strftime("%Y-%m-%d %H:%M:%S")
+    record = {
+        "id": tpl_id,
+        "name": disp_name,
+        "updated_at": now_str,
+        "node_count": len(ns_nodes),
+        "link_count": len(sel_links),
+        "nodes_preview": preview,
+        "is_auto_backup": bool(is_auto_backup),
+        "ui_state": clean_ui,
+        "script": script_text,
+    }
+
+    json_path = os.path.join(TEMPLATES_DIR, f"{tpl_id}.json")
+    sh_path = os.path.join(TEMPLATES_DIR, f"{tpl_id}.sh")
+    with open(json_path, "w", encoding="utf-8", newline="\n") as f:
+        json.dump(record, f, ensure_ascii=False, indent=2)
+    with open(sh_path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(script_text)
+    try:
+        os.chmod(sh_path, 0o755)
+    except OSError:
+        pass
+
+    if not is_auto_backup:
+        emit_topo_log(f">>> [保存模板] 已保存拓扑模板《{disp_name}》({len(ns_nodes)}节点, {len(sel_links)}连线) -> templates/topologies/{tpl_id}.sh")
+
+    return {
+        "ok": True,
+        "id": tpl_id,
+        "name": disp_name,
+        "node_count": len(ns_nodes),
+        "link_count": len(sel_links),
+        "sh_path": sh_path,
+    }
+
+
+def clear_topology(
+    only_nodes: list[str] | None = None,
+    auto_backup: bool = True,
+    ui_state: dict | None = None,
+) -> dict:
+    """一键清空实验拓扑（支持清空全部 netns 或仅清空指定分组；自动保护 WSL host eth0/docker0 与运行中的容器）"""
+    topo = discover_topology()
+    allowed = set(only_nodes) if only_nodes else None
+    target_ns_nodes = [
+        n for n in topo["nodes"]
+        if n["type"] == "netns" and (allowed is None or n["id"] in allowed)
+    ]
+
+    # 清空前自动生成后悔药快照！
+    backed_up = False
+    if auto_backup and target_ns_nodes:
+        try:
+            save_topology_template(
+                name="🕒 [自动备份] 上次清空前快照",
+                only_nodes=None,
+                ui_state=ui_state,
+                tpl_id_override=AUTO_BACKUP_ID,
+                is_auto_backup=True,
+            )
+            backed_up = True
+        except Exception:
+            pass
+
+    cmds: list[str] = []
+    removed_ns: list[str] = []
+
+    # 找出与待删节点相连的 host 侧实验 veth 口
+    target_ids = {n["id"] for n in target_ns_nodes}
+    host_exp_veths = set()
+    for lk in topo["links"]:
+        if lk["a"]["node"] == "host" and (allowed is None or lk["b"]["node"] in target_ids):
+            host_exp_veths.add(lk["a"]["ifname"])
+        if lk["b"]["node"] == "host" and (allowed is None or lk["a"]["node"] in target_ids):
+            host_exp_veths.add(lk["b"]["ifname"])
+
+    for n in target_ns_nodes:
+        ns = n["name"]
+        p = subprocess.run(["ip", "netns", "pids", ns], capture_output=True, text=True, timeout=2)
+        if p.returncode == 0 and p.stdout.strip():
+            pids = [x.strip() for x in p.stdout.splitlines() if x.strip().isdigit()]
+            if pids:
+                run_checked(["kill"] + pids, cmds, ignore_err=True)
+        run_checked(["ip", "netns", "del", ns], cmds, ignore_err=True)
+        subprocess.run(["rm", "-rf", f"/var/run/frr/{ns}", f"/etc/frr/{ns}"], capture_output=True)
+        removed_ns.append(ns)
+
+    # 若是全量清空，顺带清掉 ip netns list 中任何无网卡的空命名空间与孤儿 teamd pid/sock
+    if allowed is None:
+        p = subprocess.run(["ip", "netns", "list"], capture_output=True, text=True, timeout=2)
+        if p.returncode == 0:
+            for line in p.stdout.splitlines():
+                ns = line.split()[0].strip() if line.strip() else ""
+                if ns and SAFE_NAME_RE.match(ns) and ns not in removed_ns:
+                    pids = subprocess.run(["ip", "netns", "pids", ns], capture_output=True, text=True).stdout.split()
+                    if pids:
+                        subprocess.run(["kill"] + [x for x in pids if x.isdigit()], capture_output=True)
+                    run_checked(["ip", "netns", "del", ns], cmds, ignore_err=True)
+                    subprocess.run(["rm", "-rf", f"/var/run/frr/{ns}", f"/etc/frr/{ns}"], capture_output=True)
+                    removed_ns.append(ns)
+        # 清理已死进程的 /var/run/teamd 残留文件
+        if os.path.isdir("/var/run/teamd"):
+            for fn in os.listdir("/var/run/teamd"):
+                if fn.endswith(".pid"):
+                    pf = os.path.join("/var/run/teamd", fn)
+                    if not _pid_alive(pf):
+                        stem = fn[:-4]
+                        for ext in (".pid", ".sock"):
+                            try:
+                                os.remove(os.path.join("/var/run/teamd", stem + ext))
+                            except OSError:
+                                pass
+
+    for hv in sorted(host_exp_veths):
+        if hv not in ("eth0", "lo", "docker0") and not hv.startswith("br-"):
+            run_checked(["ip", "link", "del", "dev", hv], cmds, ignore_err=True)
+
+    emit_topo_log(f">>> [清空拓扑] 已清理 {len(removed_ns)} 个 netns 节点: {removed_ns}" + (" (已自动保存清空前备份)" if backed_up else ""))
+    return {
+        "ok": True,
+        "removed_count": len(removed_ns),
+        "removed_netns": removed_ns,
+        "backed_up": backed_up,
+        "cmds": cmds or ["# 当前已无自定义实验节点"],
+    }
+
+
+def load_topology_template(tpl_id: str, clear_first: bool = True, current_ui_state: dict | None = None) -> dict:
+    _ensure_tpl_dir()
+    tid = _check_name(tpl_id, "模板 ID")
+    json_path = os.path.join(TEMPLATES_DIR, f"{tid}.json")
+    if not os.path.exists(json_path):
+        raise ValueError(f"未找到模板文件: {tid}")
+
+    with open(json_path, "r", encoding="utf-8") as f:
+        meta = json.load(f)
+
+    script_text = meta.get("script", "")
+    if not script_text.strip():
+        raise ValueError("该模板脚本内容为空")
+
+    if clear_first:
+        # 如果加载的不是自动备份本身，清空前依然自动留存备份
+        clear_topology(only_nodes=None, auto_backup=(tid != AUTO_BACKUP_ID), ui_state=current_ui_state)
+
+    emit_topo_log(f">>> [加载模板] 正在恢复自定义拓扑模板《{meta.get('name', tid)}》...")
+    proc = subprocess.run(["bash", "-c", script_text], capture_output=True, text=True, timeout=45)
+    if proc.returncode != 0:
+        err = (proc.stderr or proc.stdout or "脚本执行失败").strip()
+        raise RuntimeError(f"模板恢复执行出错:\n{err[-1200:]}")
+
+    return {
+        "ok": True,
+        "id": tid,
+        "name": meta.get("name", tid),
+        "ui_state": meta.get("ui_state") or {},
+        "output": (proc.stdout or "").strip()[-1500:],
+    }
+
+
+def delete_topology_template(tpl_id: str) -> dict:
+    _ensure_tpl_dir()
+    tid = _check_name(tpl_id, "模板 ID")
+    removed = False
+    for ext in (".json", ".sh"):
+        p = os.path.join(TEMPLATES_DIR, tid + ext)
+        if os.path.exists(p):
+            os.remove(p)
+            removed = True
+    if not removed:
+        raise ValueError(f"模板不存在: {tid}")
+    emit_topo_log(f">>> [删除模板] 已删除保存的模板 {tid}")
+    return {"ok": True, "id": tid}
