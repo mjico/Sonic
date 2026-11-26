@@ -822,7 +822,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
         <div class="btabs" id="builderTabs">
           <button data-btab="ns" class="active">1. 节点 (Namespace)</button>
           <button data-btab="veth">2. 连线 (veth) 与删口</button>
-          <button data-btab="ip">3. IP 与三层路由 (含 ECMP)</button>
+          <button data-btab="ip">3. 🌐 IP 地址 / 静态路由 / ECMP</button>
           <button data-btab="lag">4. 组装 LACP LAG / 网桥</button>
           <button data-btab="vlan">5. 二层 VLAN 与 MAC 表</button>
           <button data-btab="routing">6. 🧭 OSPF / BGP 动态路由</button>
@@ -946,26 +946,44 @@ INDEX_HTML = r"""<!DOCTYPE html>
             <span id="ipRouteEditLabel">✏️ 正在修改条目...</span>
             <button id="ipRouteCancelEditBtn">退出修改模式</button>
           </div>
-          <div class="row" style="margin-bottom:8px;">
-            <label>目标接口(含 lo)：</label>
-            <select id="ipScopeSel"></select>
-            <select id="ipIfaceSel"></select>
-            <label>IPv4/掩码：</label>
-            <input type="text" id="ipCidrInput" placeholder="如 10.0.1.1/24 或 1.1.1.1/32" value="10.0.1.1/24" style="width:165px;font-family:Consolas,monospace;">
-            <button id="ipReplaceBtn" class="primary">设置覆盖 (replace)</button>
-            <button id="ipAddBtn">+ 追加多 IP</button>
-            <button id="ipFlushBtn" class="danger">清空该口 IP</button>
+
+          <!-- 区块 ①：接口 IPv4 配置 -->
+          <div style="background:#fff;border:1px solid #e2e8f0;border-radius:7px;padding:8px 10px;margin-bottom:8px;">
+            <div style="font-size:12px;font-weight:700;color:#1f6feb;margin-bottom:6px;">① 配置网口 IPv4 地址（含 lo 环回口）</div>
+            <div class="row">
+              <label>所在节点：</label>
+              <select id="ipScopeSel"></select>
+              <label>目标网口：</label>
+              <select id="ipIfaceSel"></select>
+              <label>IPv4/掩码：</label>
+              <input type="text" id="ipCidrInput" placeholder="如 10.0.1.1/24 或 1.1.1.1/32" value="10.0.1.1/24" style="width:165px;font-family:Consolas,monospace;">
+              <button id="ipReplaceBtn" class="primary">设置覆盖 (replace)</button>
+              <button id="ipAddBtn">+ 追加多 IP</button>
+              <button id="ipFlushBtn" class="danger">清空该口 IP</button>
+            </div>
           </div>
-          <div class="row">
-            <label>静态/ECMP路由：</label>
-            <input type="text" id="rtDstInput" placeholder="目的网段 如 10.0.2.0/24 或 default" style="width:195px;font-family:Consolas,monospace;">
-            <label title="填 1 个 IP 为单下一跳；用逗号填多个 IP (如 172.16.1.1, 172.16.2.1) 自动生成内核三层 ECMP 多路径！">下一跳 via(可逗号填多个组ECMP)：</label>
-            <input type="text" id="rtViaInput" placeholder="如 10.0.1.254 或 172.16.1.1,172.16.2.1" style="width:225px;font-family:Consolas,monospace;">
-            <label>出接口(可选)：</label>
-            <input type="text" id="rtDevInput" placeholder="可留空" style="width:92px;font-family:Consolas,monospace;">
-            <label title="配合步骤 7 的 ip rule 策略路由使用，留空写入默认 main 表">路由表(可选)：</label>
-            <input type="text" id="rtTableInput" placeholder="默认 main" style="width:76px;font-family:Consolas,monospace;">
-            <button id="rtAddBtn" class="teal">+ 添加/更新路由</button>
+
+          <!-- 区块 ②：三层静态路由 / 默认网关 / ECMP 多路径 -->
+          <div style="background:#f0fdf9;border:1px solid #96f2d7;border-radius:7px;padding:8px 10px;">
+            <div class="row" style="justify-content:space-between;margin-bottom:6px;">
+              <span style="font-size:12.5px;font-weight:700;color:#0e7c66;">② 添加三层静态路由 / 默认网关 (default) / ECMP 多路径路由</span>
+              <span style="font-size:11.5px;color:#5c6b7a;">提示：中间路由器节点需开启三层转发（可在 Tab 7 开启，或勾选下方自动开启转发）</span>
+            </div>
+            <div class="row">
+              <label>目标节点：</label>
+              <select id="rtScopeSel"></select>
+              <label>目的网段：</label>
+              <input type="text" id="rtDstInput" placeholder="如 10.0.2.0/24 或 default" style="width:165px;font-family:Consolas,monospace;">
+              <button type="button" class="mini-btn" onclick="document.getElementById('rtDstInput').value='default';document.getElementById('rtViaInput').focus();" title="一键填入默认路由 default (0.0.0.0/0)">填 default</button>
+              <label title="填 1 个 IP 为普通单下一跳静态路由；用逗号隔开填多个 IP (如 172.16.1.1, 172.16.2.1) 自动生成 ECMP 等价多路径路由！">下一跳网关 via：</label>
+              <input type="text" id="rtViaInput" placeholder="单网关如 10.0.1.254；多路径用逗号隔开" style="width:225px;font-family:Consolas,monospace;">
+              <label>出接口(可选)：</label>
+              <select id="rtDevSel" style="min-width:110px;"></select>
+              <label title="配合步骤 7 的 ip rule 策略路由使用，普通静态路由留空即可（默认写入 main 表）">路由表(可选)：</label>
+              <input type="text" id="rtTableInput" placeholder="默认 main" style="width:74px;font-family:Consolas,monospace;">
+              <label title="若是作为路由器转发跨网段流量，勾选后同时在该 netns 开启 sysctl net.ipv4.ip_forward=1"><input type="checkbox" id="rtEnableFwdChk"> 同时开转发</label>
+              <button id="rtAddBtn" class="teal">+ 添加静态路由</button>
+            </div>
           </div>
           <div class="route-list" id="routeListBox" style="display:none;"></div>
         </div>
@@ -1063,6 +1081,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
             <span id="frrDaemonBadges" style="font-size:12px;font-family:Consolas,monospace;padding:2px 8px;border-radius:6px;background:#f1f5f9;color:#5c6b7a;">检测中...</span>
             <button id="frrStartBtn" class="teal">▶ 启动 FRR 引擎</button>
             <button id="frrStopBtn" class="danger">⏹ 停止 FRR</button>
+            <button type="button" class="mini-btn" onclick="window.__jumpToNodeRoute(document.getElementById('frrScopeSel').value)" style="border-color:#0e7c66;color:#0e7c66;">↪ 去配静态路由 / 默认网关</button>
             <button id="frrRefreshBtn" style="margin-left:auto;">🔄 刷新邻居状态与配置</button>
           </div>
 
@@ -3127,7 +3146,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
     if (!scopes.length) return;
     const opts = topoData.nodes.map(n => `<option value="${escHtml(n.id)}">${escHtml(n.id)}</option>`).join("");
 
-    ["vethScopeA", "vethScopeB", "delIfScope", "ipScopeSel", "aggScopeSel", "vlScopeSel", "advScopeSel", "pingScopeSel"].forEach((id, idx) => {
+    ["vethScopeA", "vethScopeB", "delIfScope", "ipScopeSel", "rtScopeSel", "aggScopeSel", "vlScopeSel", "advScopeSel", "pingScopeSel"].forEach((id, idx) => {
       const el = document.getElementById(id);
       if (!el) return;
       const prev = el.value;
@@ -3160,6 +3179,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
 
     syncBuilderIfaceSelect(document.getElementById("delIfScope"), document.getElementById("delIfName"), false);
     syncBuilderIfaceSelect(document.getElementById("ipScopeSel"), document.getElementById("ipIfaceSel"), true);
+    syncRouteDevSelect();
     syncVlanTabSelects();
     syncIpAdvSelects();
     renderAggMemberCheckboxes();
@@ -3187,12 +3207,38 @@ INDEX_HTML = r"""<!DOCTYPE html>
     if (subCandidates.some(i => i.ifname === prevS)) subSel.value = prevS;
   }
 
+  function syncRouteDevSelect() {
+    const rtSc = document.getElementById("rtScopeSel");
+    const devSel = document.getElementById("rtDevSel");
+    if (!rtSc || !devSel) return;
+    const prev = devSel.value;
+    const node = topoData.nodes.find(n => n.id === rtSc.value);
+    const ifs = node ? node.ifaces.filter(i => i.ifname !== "lo") : [];
+    let html = `<option value="">(自动按下一跳推导)</option>`;
+    html += ifs.map(i => {
+      const ipTxt = i.ips && i.ips.length ? ` [${i.ips[0]}]` : "";
+      return `<option value="${escHtml(i.ifname)}">${escHtml(i.ifname + ipTxt)}</option>`;
+    }).join("");
+    devSel.innerHTML = html;
+    if (prev && [...devSel.options].some(o => o.value === prev)) {
+      devSel.value = prev;
+    }
+  }
+
   document.getElementById("delIfScope").addEventListener("change", () => {
     syncBuilderIfaceSelect(document.getElementById("delIfScope"), document.getElementById("delIfName"), false);
   });
   document.getElementById("ipScopeSel").addEventListener("change", () => {
     syncBuilderIfaceSelect(document.getElementById("ipScopeSel"), document.getElementById("ipIfaceSel"), true);
+    // 若未处于路由修改态，让静态路由的目标节点跟随一起切换更顺手
+    if (!routeEditState) {
+      document.getElementById("rtScopeSel").value = document.getElementById("ipScopeSel").value;
+      syncRouteDevSelect();
+    }
     renderRouteList();
+  });
+  document.getElementById("rtScopeSel").addEventListener("change", () => {
+    syncRouteDevSelect();
   });
   document.getElementById("aggScopeSel").addEventListener("change", () => renderAggMemberCheckboxes());
   document.getElementById("vlScopeSel").addEventListener("change", () => {
@@ -3325,8 +3371,10 @@ INDEX_HTML = r"""<!DOCTYPE html>
       const actHtml = isNetns
         ? `<button class="mini-btn" onclick="window.__startNsRename('${escHtml(n.name)}')">✏️改名</button> ` +
           `<button class="mini-btn" onclick="window.__jumpToNodeIp('${escHtml(n.id)}')">➕配IP</button> ` +
+          `<button class="mini-btn" onclick="window.__jumpToNodeRoute('${escHtml(n.id)}')">➕静态路由</button> ` +
           `<button class="mini-btn danger" onclick="window.__delNsFromTable('${escHtml(n.name)}')">🗑️删除</button>`
-        : `<button class="mini-btn" onclick="window.__jumpToNodeIp('${escHtml(n.id)}')">➕配IP</button> <span style="color:#94a3b8;font-size:11px;">系统保护</span>`;
+        : `<button class="mini-btn" onclick="window.__jumpToNodeIp('${escHtml(n.id)}')">➕配IP</button> ` +
+          `<button class="mini-btn" onclick="window.__jumpToNodeRoute('${escHtml(n.id)}')">➕静态路由</button>`;
 
       return `<tr>
         <td><b>${escHtml(n.id)}</b></td>
@@ -3345,10 +3393,27 @@ INDEX_HTML = r"""<!DOCTYPE html>
     const ipSc = document.getElementById("ipScopeSel");
     if ([...ipSc.options].some(o => o.value === scope)) {
       ipSc.value = scope;
+      document.getElementById("rtScopeSel").value = scope;
       syncBuilderIfaceSelect(ipSc, document.getElementById("ipIfaceSel"), true);
+      syncRouteDevSelect();
+      lastCrudSig = "";
+      renderCrudTables();
+      document.getElementById("ipCidrInput").focus();
+    }
+  };
+
+  window.__jumpToNodeRoute = (scope) => {
+    activateBuilderTab("ip");
+    const rtSc = document.getElementById("rtScopeSel");
+    if (scope && [...rtSc.options].some(o => o.value === scope)) {
+      rtSc.value = scope;
+      document.getElementById("ipScopeSel").value = scope;
+      syncBuilderIfaceSelect(document.getElementById("ipScopeSel"), document.getElementById("ipIfaceSel"), true);
+      syncRouteDevSelect();
       lastCrudSig = "";
       renderCrudTables();
     }
+    document.getElementById("rtDstInput").focus();
   };
 
   window.__startNsRename = (oldName) => {
@@ -3593,7 +3658,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
     routeEditState = null;
     document.getElementById("ipRouteEditBanner").style.display = "none";
     document.getElementById("ipReplaceBtn").textContent = "设置覆盖 (replace)";
-    document.getElementById("rtAddBtn").textContent = "+ 添加/更新路由";
+    document.getElementById("rtAddBtn").textContent = "+ 添加静态路由";
   }
   document.getElementById("ipRouteCancelEditBtn").addEventListener("click", exitIpRouteEditMode);
 
@@ -3627,11 +3692,12 @@ INDEX_HTML = r"""<!DOCTYPE html>
     }
     ipEditState = null;
     routeEditState = { scope, oldDst: dst };
-    document.getElementById("ipScopeSel").value = scope;
-    syncBuilderIfaceSelect(document.getElementById("ipScopeSel"), document.getElementById("ipIfaceSel"), true);
+    document.getElementById("rtScopeSel").value = scope;
+    syncRouteDevSelect();
     document.getElementById("rtDstInput").value = dst;
     document.getElementById("rtViaInput").value = viaJoin;
-    document.getElementById("rtDevInput").value = viaJoin.includes(",") ? "" : dev;
+    const devVal = viaJoin.includes(",") ? "" : dev;
+    document.getElementById("rtDevSel").value = [...document.getElementById("rtDevSel").options].some(o => o.value === devVal) ? devVal : "";
     document.getElementById("rtAddBtn").textContent = "💾 保存路由修改";
     const dynTip = (rtype === "bgp" || rtype === "ospf") ? `（注：原路由为 ${rtype.toUpperCase()} 动态学习，保存后将添加更高优先级的静态路由覆盖）` : "";
     document.getElementById("ipRouteEditLabel").textContent = `✏️ 正在修改 ${scope} 的路由 ${dst} ${dynTip}`;
@@ -3768,10 +3834,11 @@ INDEX_HTML = r"""<!DOCTYPE html>
   document.getElementById("ipFlushBtn").addEventListener("click", () => doIpAction("flush"));
 
   document.getElementById("rtAddBtn").addEventListener("click", async () => {
-    const scope = document.getElementById("ipScopeSel").value;
+    const scope = document.getElementById("rtScopeSel").value;
     const rawVia = document.getElementById("rtViaInput").value.trim();
-    const rawDev = document.getElementById("rtDevInput").value.trim();
+    const rawDev = document.getElementById("rtDevSel").value;
     const rawTbl = document.getElementById("rtTableInput").value.trim();
+    const enableFwd = document.getElementById("rtEnableFwdChk").checked;
     const viaParts = rawVia.split(/[,\s]+/).map(s => s.trim()).filter(Boolean);
     const isUpdate = routeEditState && routeEditState.scope === scope;
     const payload = {
@@ -3787,12 +3854,17 @@ INDEX_HTML = r"""<!DOCTYPE html>
       payload.via = viaParts[0] || "";
       payload.dev = rawDev;
     }
-    await runTopoMutation(
-      viaParts.length > 1 ? `配置 ECMP 等价多路径路由 (${viaParts.length} 下一跳)` : "配置三层路由",
+    const ok = await runTopoMutation(
+      viaParts.length > 1 ? `配置 ECMP 等价多路径静态路由 (${viaParts.length} 下一跳)` : `配置静态路由 (${scope})`,
       "/api/topo/route",
       payload,
       () => exitIpRouteEditMode()
     );
+    if (ok && enableFwd && scope !== "host") {
+      try {
+        await postJson("/api/topo/sysctl", { scope, ip_forward: true, ecmp_l4_hash: viaParts.length > 1 });
+      } catch (_) {}
+    }
   });
 
   window.__delRoute = async (scope, dst, rtype = "static", dev = "") => {
