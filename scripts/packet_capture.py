@@ -743,7 +743,8 @@ class PacketCaptureManager:
         try:
             p = subprocess.run(prefix + ["ip", "-j", "link", "show"], capture_output=True, text=True, timeout=2.5)
             if p.returncode == 0 and p.stdout.strip():
-                for item in json.loads(p.stdout):
+                raw = re.sub(r"fan-map\s*(?:[0-9./:]+\s*)*(?=[,}])", "", p.stdout)
+                for item in json.loads(raw):
                     idx = item.get("ifindex")
                     ifn = item.get("ifname")
                     if isinstance(idx, int) and ifn:

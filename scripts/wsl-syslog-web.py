@@ -207,7 +207,7 @@ def list_ifaces_in_scope(scope: str) -> list[dict]:
         )
         addr_map: dict[str, list[str]] = {}
         if proc.returncode == 0 and proc.stdout.strip():
-            for item in json.loads(proc.stdout):
+            for item in topo_builder.loads_ip_json(proc.stdout):
                 ifn = item.get("ifname", "")
                 ips = [
                     f"{a['local']}/{a['prefixlen']}"
@@ -225,7 +225,7 @@ def list_ifaces_in_scope(scope: str) -> list[dict]:
         )
         result = []
         if lproc.returncode == 0 and lproc.stdout.strip():
-            for item in json.loads(lproc.stdout):
+            for item in topo_builder.loads_ip_json(lproc.stdout):
                 ifn = item.get("ifname", "")
                 if not ifn:
                     continue
@@ -424,23 +424,39 @@ def set_link_state(scope: str, ifname: str, state: str) -> dict:
     return {"ok": True, "scope": scope, "ifname": ifname, "state": state}
 
 
-def run_template_init(template_id: str) -> dict:
+def run_template_init(template_id: str, clear_first: bool = False, current_ui_state: dict | None = None) -> dict:
+    pre_cmds: list[str] = []
+    if clear_first:
+        clr = topo_builder.clear_topology(only_nodes=None, auto_backup=True, ui_state=current_ui_state)
+        if clr.get("backed_up"):
+            pre_cmds.append("# [安全保护] 清空前已自动保存旧拓扑快照 -> _auto_backup_before_clear (可在「已存模板」随时恢复)")
+        for c in clr.get("cmds") or []:
+            if not c.startswith("# 当前已无"):
+                pre_cmds.append(c)
+        if pre_cmds:
+            pre_cmds.append("# --- 开始搭建新模板拓扑 ---")
+
     if template_id == "lab_a":
         if not os.path.exists(LAB_A_SCRIPT):
             raise RuntimeError(f"未找到脚本: {LAB_A_SCRIPT}")
         emit_lab_log("LAB_ACTION", ">>> [模板初始化] 正在构建实验 A (netns:sw <-> netns:peer) 双线 LACP 拓扑...")
-        return topo_builder.run_script_with_trace(LAB_A_SCRIPT, "setup", timeout=25.0)
-    if template_id == "l2_dc_vlan":
+        res = topo_builder.run_script_with_trace(LAB_A_SCRIPT, "setup", timeout=25.0)
+    elif template_id == "l2_dc_vlan":
         if not os.path.exists(LAB_L2_VLAN_SCRIPT):
             raise RuntimeError(f"未找到脚本: {LAB_L2_VLAN_SCRIPT}")
         emit_lab_log("LAB_ACTION", ">>> [模板初始化] 正在构建双交换机 LACP Trunk + VLAN 10/20 二层数据中心拓扑...")
-        return topo_builder.run_script_with_trace(LAB_L2_VLAN_SCRIPT, "setup", timeout=30.0)
-    if template_id == "vxlan_dc":
+        res = topo_builder.run_script_with_trace(LAB_L2_VLAN_SCRIPT, "setup", timeout=30.0)
+    elif template_id == "vxlan_dc":
         if not os.path.exists(LAB_VXLAN_SCRIPT):
             raise RuntimeError(f"未找到脚本: {LAB_VXLAN_SCRIPT}")
         emit_lab_log("LAB_ACTION", ">>> [模板初始化] 正在构建双 Leaf 跨三层 VXLAN (Underlay 路由 + Bridge + VNI 100) 大二层互通拓扑...")
-        return topo_builder.run_script_with_trace(LAB_VXLAN_SCRIPT, "setup", timeout=30.0)
-    raise ValueError(f"未知初始化模板: {template_id}")
+        res = topo_builder.run_script_with_trace(LAB_VXLAN_SCRIPT, "setup", timeout=30.0)
+    else:
+        raise ValueError(f"未知初始化模板: {template_id}")
+
+    if pre_cmds:
+        res["cmds"] = pre_cmds + (res.get("cmds") or [])
+    return res
 
 
 # ==================== Syslog 解析与查询 ====================
@@ -767,9 +783,32 @@ INDEX_HTML = r"""<!DOCTYPE html>
     tr.lv-action td.msg { color: #ffffff; font-weight: 700; }
     mark { background: #f59f00; color: #0b2545; padding: 0 2px; border-radius: 2px; }
     .empty { padding: 28px; text-align: center; color: #94a3b8; font-size: 13px; }
+
+    /* 模板加载冲突/清空确认弹窗 */
+    .tpl-modal-mask { display: none; position: fixed; inset: 0; background: rgba(15, 23, 42, 0.52); z-index: 9999; align-items: center; justify-content: center; padding: 16px; }
+    .tpl-modal-mask.open { display: flex; }
+    .tpl-modal-box { background: #ffffff; border-radius: 12px; max-width: 540px; width: 100%; padding: 18px 20px; box-shadow: 0 20px 45px rgba(15, 23, 42, 0.28); border: 1px solid #cbd5e1; color: #1e293b; }
+    .tpl-modal-box h3 { margin: 0 0 10px; font-size: 16px; color: #0b2545; display: flex; align-items: center; gap: 6px; }
+    .tpl-modal-desc { font-size: 13px; line-height: 1.6; color: #334155; margin-bottom: 12px; }
+    .tpl-modal-conflict { background: #fff7ed; border: 1px solid #fdba74; color: #9a3412; padding: 8px 10px; border-radius: 7px; font-size: 12.5px; margin-bottom: 12px; }
+    .tpl-modal-actions { display: flex; flex-direction: column; gap: 8px; }
+    .tpl-modal-actions button { padding: 8px 12px; font-size: 13px; font-weight: 600; text-align: left; border-radius: 7px; cursor: pointer; }
   </style>
 </head>
 <body>
+  <div class="tpl-modal-mask" id="tplLoadModal">
+    <div class="tpl-modal-box">
+      <h3 id="tplModalTitle">🚀 加载配置并搭建拓扑</h3>
+      <div class="tpl-modal-desc" id="tplModalDesc"></div>
+      <div class="tpl-modal-conflict" id="tplModalConflict" style="display:none;"></div>
+      <div class="tpl-modal-actions">
+        <button id="tplActClearBuild" class="teal" style="background:#0e7c66;color:#fff;border:1px solid #096350;">🧹 清空原有实验节点并全新搭建（推荐 · 自动备份旧拓扑快照）</button>
+        <button id="tplActMergeBuild" class="primary" style="background:#eff6ff;color:#1d4ed8;border:1px solid #93c5fd;">➕ 保留其他节点，仅创建/覆盖本模板节点</button>
+        <button id="tplActCardsOnly" style="background:#f8fafc;color:#334155;border:1px solid #cbd5e1;">📋 仅切换下方监控卡片与发流配置（不改动现有网络拓扑）</button>
+        <button id="tplActCancel" style="background:#fff;color:#64748b;border:1px solid #e2e8f0;text-align:center;">取消</button>
+      </div>
+    </div>
+  </div>
   <header>
     <div>
       <h1>WSL & 容器 通用网络实验工作台</h1>
@@ -790,10 +829,10 @@ INDEX_HTML = r"""<!DOCTYPE html>
           <option value="lab_b_vs">模板：实验 B（docker:vs PortChannel 与 Ethernet 口）</option>
           <option value="host_only">模板：WSL 本机网卡 (host)</option>
         </select>
-        <button id="applyTplBtn" class="primary" title="仅套用监控卡片与发流表单">加载配置</button>
-        <button id="initLabABtn" title="在 WSL 中重建实验 A (sw <-> peer)">重建实验A拓扑</button>
-        <button id="initL2VlanBtn" class="teal" title="在 WSL 中一键搭建 sw1/sw2 双交换机 LACP Trunk + VLAN 10/20 四台服务器拓扑">⚡ 一键搭建二层VLAN拓扑</button>
-        <button id="initVxlanBtn" style="background:#4f46e5;color:#fff;border-color:#4338ca;" title="一键搭建 vm1 ── leaf1(VTEP 1.1.1.1) ══ spine(纯三层路由) ══ leaf2(VTEP 2.2.2.2) ── vm2 跨三层 VXLAN VNI 100 大二层互通拓扑（独立命名空间，不清理现有的 sw/peer/test 等节点）">🚇 一键搭建VXLAN拓扑</button>
+        <button id="applyTplBtn" class="primary" title="一键搭建所选模板的真实网络拓扑 + 拓扑图连线排版 + 监控卡片 + 发流配置（若已有实验节点会先提示是否清空备份）">🚀 加载配置并搭拓扑</button>
+        <button id="initLabABtn" title="一键搭建实验 A (sw <-> peer 双线 LACP)">重建实验A拓扑</button>
+        <button id="initL2VlanBtn" class="teal" title="一键搭建 sw1/sw2 双交换机 LACP Trunk + VLAN 10/20 四台服务器拓扑">⚡ 一键搭建二层VLAN拓扑</button>
+        <button id="initVxlanBtn" style="background:#4f46e5;color:#fff;border-color:#4338ca;" title="一键搭建 vm1 ── leaf1(VTEP 1.1.1.1) ══ spine(纯三层路由) ══ leaf2(VTEP 2.2.2.2) ── vm2 跨三层 VXLAN VNI 100 大二层互通拓扑">🚇 一键搭建VXLAN拓扑</button>
       </div>
       <div class="status-pill" id="statusPill">连接中...</div>
     </div>
@@ -1990,128 +2029,233 @@ INDEX_HTML = r"""<!DOCTYPE html>
     fetchLogs(true);
   }
 
-  document.getElementById("applyTplBtn").addEventListener("click", () => {
+  const BUILTIN_TPL_SPECS = {
+    vxlan_dc: {
+      backend: "vxlan_dc",
+      uiTpl: "vxlan_dc",
+      title: "双 Leaf 跨三层 VXLAN 大二层互通 (Underlay 路由 + Bridge + VNI 100)",
+      nodes: ["vm1", "leaf1", "spine", "leaf2", "vm2"],
+      positions: {
+        "netns:vm1":   { x: 20,   y: 95 },
+        "netns:leaf1": { x: 345,  y: 40 },
+        "netns:spine": { x: 680,  y: 150 },
+        "netns:leaf2": { x: 1015, y: 40 },
+        "netns:vm2":   { x: 1350, y: 95 }
+      }
+    },
+    l2_dc_vlan: {
+      backend: "l2_dc_vlan",
+      uiTpl: "l2_dc_vlan",
+      title: "二层双交换机 LACP Trunk + VLAN 10/20 四服务器拓扑",
+      nodes: ["sw1", "sw2", "h1", "h2", "h3", "h4"],
+      positions: {
+        "netns:h1":  { x: 24,   y: 20 },
+        "netns:h2":  { x: 24,   y: 155 },
+        "netns:sw1": { x: 345,  y: 24 },
+        "netns:sw2": { x: 695,  y: 24 },
+        "netns:h3":  { x: 1045, y: 20 },
+        "netns:h4":  { x: 1045, y: 155 }
+      }
+    },
+    lab_a_multi: {
+      backend: "lab_a",
+      uiTpl: "lab_a_multi",
+      title: "实验 A 双线 LACP 聚合拓扑 (32 流负载均衡)",
+      nodes: ["sw", "peer"],
+      positions: {
+        "netns:sw":   { x: 180, y: 36 },
+        "netns:peer": { x: 650, y: 36 }
+      }
+    },
+    lab_a_single: {
+      backend: "lab_a",
+      uiTpl: "lab_a_single",
+      title: "实验 A 双线 LACP 聚合拓扑 (单流哈希对照)",
+      nodes: ["sw", "peer"],
+      positions: {
+        "netns:sw":   { x: 180, y: 36 },
+        "netns:peer": { x: 650, y: 36 }
+      }
+    }
+  };
+
+  let cachedSavedTemplates = [];
+
+  function askTemplateLoadMode({ title, targetNodes = [], allowCardsOnly = true }) {
+    const existingNs = (topoData.nodes || []).filter(n => n.type === "netns").map(n => n.name);
+    if (!existingNs.length) {
+      return Promise.resolve("merge"); // 当前空白环境，直接搭建无需弹窗
+    }
+    return new Promise(resolve => {
+      const modal = document.getElementById("tplLoadModal");
+      const titleEl = document.getElementById("tplModalTitle");
+      const descEl = document.getElementById("tplModalDesc");
+      const confEl = document.getElementById("tplModalConflict");
+      const btnClear = document.getElementById("tplActClearBuild");
+      const btnMerge = document.getElementById("tplActMergeBuild");
+      const btnCards = document.getElementById("tplActCardsOnly");
+      const btnCancel = document.getElementById("tplActCancel");
+
+      titleEl.textContent = `🚀 加载《${title}》`;
+      descEl.innerHTML = `检测到当前环境中已有 <b>${existingNs.length}</b> 个实验节点：<code>${escHtml(existingNs.join(", "))}</code>。<br>请选择如何加载该模板（清空原有节点时系统会自动为您生成备份快照，可在「已存模板」随时恢复）：`;
+
+      const conflicts = targetNodes.filter(nm => existingNs.includes(nm));
+      if (conflicts.length > 0) {
+        confEl.style.display = "block";
+        confEl.innerHTML = `⚠️ <b>存在同名节点冲突</b>：<code>${escHtml(conflicts.join(", "))}</code>。建议选择「清空原有实验节点并全新搭建」，避免旧连线或旧配置残留干扰！`;
+      } else {
+        confEl.style.display = "none";
+      }
+      btnCards.style.display = allowCardsOnly ? "block" : "none";
+      modal.classList.add("open");
+
+      const finish = (choice) => {
+        modal.classList.remove("open");
+        btnClear.onclick = btnMerge.onclick = btnCards.onclick = btnCancel.onclick = modal.onclick = null;
+        resolve(choice);
+      };
+      btnClear.onclick = () => finish("clear");
+      btnMerge.onclick = () => finish("merge");
+      btnCards.onclick = () => finish("cards_only");
+      btnCancel.onclick = () => finish("cancel");
+      modal.onclick = (ev) => { if (ev.target === modal) finish("cancel"); };
+    });
+  }
+
+  async function executeBuiltinTemplate(specKey, mode, triggerBtn) {
+    const spec = BUILTIN_TPL_SPECS[specKey];
+    if (!spec) return;
+    if (mode === "cards_only") {
+      document.getElementById("tplSelect").value = spec.uiTpl;
+      applyTemplate(spec.uiTpl, true);
+      return;
+    }
+    const origTxt = triggerBtn ? triggerBtn.textContent : "";
+    if (triggerBtn) {
+      triggerBtn.disabled = true;
+      triggerBtn.textContent = "正在搭建拓扑...";
+    }
+    try {
+      const clearFirst = (mode === "clear");
+      const resp = await fetch("/api/template/init", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          template: spec.backend,
+          clear_first: clearFirst,
+          current_ui_state: captureCurrentUiState()
+        })
+      });
+      const data = await resp.json();
+      if (!data.ok) {
+        showTopoError(`搭建模板《${spec.title}》失败`, data.error || "未知错误");
+        return;
+      }
+      hideTopoError();
+      if (clearFirst) {
+        nodePositions = { ...spec.positions };
+        document.getElementById("topoGroupSel").value = "all";
+      } else {
+        Object.assign(nodePositions, spec.positions);
+      }
+      savePositions();
+      showCmdEcho(`✅ 已创建【${spec.title}】（底层执行命令明细）`, data.cmds || data.output);
+      await refreshSavedTemplates();
+      await refreshEnvironment();
+      await fetchTopology();
+
+      const grpKey = spec.nodes.map(x => `netns:${x}`).sort().join(",");
+      const grpSel = document.getElementById("topoGroupSel");
+      if (!clearFirst && grpSel && [...grpSel.options].some(o => o.value === grpKey)) {
+        grpSel.value = grpKey;
+      }
+      fitTopoToView(true);
+      document.getElementById("tplSelect").value = spec.uiTpl;
+      applyTemplate(spec.uiTpl, true);
+    } catch (err) {
+      showTopoError("搭建模板请求失败", String(err));
+    } finally {
+      if (triggerBtn) {
+        triggerBtn.disabled = false;
+        triggerBtn.textContent = origTxt;
+      }
+    }
+  }
+
+  async function promptAndDeployBuiltin(specKey, triggerBtn) {
+    const spec = BUILTIN_TPL_SPECS[specKey];
+    if (!spec) return;
+    const choice = await askTemplateLoadMode({
+      title: spec.title,
+      targetNodes: spec.nodes,
+      allowCardsOnly: true
+    });
+    if (choice === "cancel") return;
+    await executeBuiltinTemplate(specKey, choice, triggerBtn);
+  }
+
+  document.getElementById("applyTplBtn").addEventListener("click", async (e) => {
+    const btn = e.currentTarget;
     const val = document.getElementById("tplSelect").value;
-    if (val && val.startsWith("saved:")) {
+    if (!val) {
+      alert("请先从下拉框选择一个模板（如三层 VXLAN、二层数据中心 VLAN、实验 A 或自定义保存的模板）");
+      return;
+    }
+    if (val.startsWith("saved:")) {
       const tid = val.slice(6);
       const sel = document.getElementById("savedTopoTplSel");
       if (sel) sel.value = tid;
-      loadSavedTemplateById(tid, document.getElementById("loadClearFirstChk").checked);
+      const meta = cachedSavedTemplates.find(t => t.id === tid);
+      const previewNodes = meta && meta.nodes_preview
+        ? meta.nodes_preview.replace(/\.\.\.$/, "").split(",").map(s => s.trim()).filter(Boolean)
+        : [];
+      const choice = await askTemplateLoadMode({
+        title: meta ? meta.name : tid,
+        targetNodes: previewNodes,
+        allowCardsOnly: false
+      });
+      if (choice === "cancel") return;
+      await loadSavedTemplateById(tid, choice === "clear");
+      return;
+    }
+    if (BUILTIN_TPL_SPECS[val]) {
+      await promptAndDeployBuiltin(val, btn);
+      return;
+    }
+    if (val === "host_only") {
+      document.getElementById("hideIdleHostChk").checked = false;
+      document.getElementById("topoGroupSel").value = "all";
+      fitTopoToView(true);
+      applyTemplate("host_only", true);
+      return;
+    }
+    if (val === "lab_b_vs") {
+      applyTemplate("lab_b_vs", true);
+      const hasVs = (topoData.nodes || []).some(n => n.id === "docker:vs");
+      if (hasVs) {
+        document.getElementById("topoGroupSel").value = "all";
+        fitTopoToView(true);
+      } else {
+        showCmdEcho("ℹ️ 实验 B (docker:vs) 容器当前尚未启动，已预填监控卡片。可在 WSL 终端启动容器：", [
+          "# 查看手册 docs/lag-lab.md 第 6 节，或执行：",
+          "bash /mnt/d/AI_Proj/Sonic/scripts/resume-sonic-vs.sh"
+        ]);
+      }
       return;
     }
     applyTemplate(val, true);
   });
 
-  document.getElementById("initLabABtn").addEventListener("click", async (e) => {
-    const btn = e.target;
-    btn.disabled = true;
-    btn.textContent = "构建中...";
-    try {
-      const resp = await fetch("/api/template/init", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ template: "lab_a" })
-      });
-      const data = await resp.json();
-      if (!data.ok) {
-        showTopoError("构建实验 A 模板失败", data.error || "未知错误");
-        return;
-      }
-      hideTopoError();
-      nodePositions = {};
-      localStorage.removeItem(POS_STORAGE_KEY);
-      showCmdEcho("✅ 已创建【实验 A 双线 LACP 拓扑】（底层执行命令明细）", data.cmds || data.output);
-      await refreshEnvironment();
-      await fetchTopology();
-      document.getElementById("tplSelect").value = "lab_a_multi";
-      applyTemplate("lab_a_multi");
-    } catch (err) {
-      showTopoError("请求失败", String(err));
-    } finally {
-      btn.disabled = false;
-      btn.textContent = "重建实验A拓扑";
-    }
+  document.getElementById("initLabABtn").addEventListener("click", (e) => {
+    promptAndDeployBuiltin("lab_a_multi", e.currentTarget);
   });
 
-  document.getElementById("initL2VlanBtn").addEventListener("click", async (e) => {
-    const btn = e.target;
-    btn.disabled = true;
-    btn.textContent = "搭建二层拓扑中...";
-    try {
-      const resp = await fetch("/api/template/init", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ template: "l2_dc_vlan" })
-      });
-      const data = await resp.json();
-      if (!data.ok) {
-        showTopoError("搭建二层 VLAN 模板失败", data.error || "未知错误");
-        return;
-      }
-      hideTopoError();
-      nodePositions = {
-        "netns:h1":  { x: 24,  y: 20 },
-        "netns:h2":  { x: 24,  y: 155 },
-        "netns:sw1": { x: 345, y: 24 },
-        "netns:sw2": { x: 695, y: 24 },
-        "netns:h3":  { x: 1045, y: 20 },
-        "netns:h4":  { x: 1045, y: 155 }
-      };
-      savePositions();
-      showCmdEcho("✅ 已创建【二层双交换机 LACP Trunk + VLAN 10/20 拓扑】（底层执行命令明细）", data.cmds || data.output);
-      await refreshEnvironment();
-      await fetchTopology();
-      document.getElementById("tplSelect").value = "l2_dc_vlan";
-      applyTemplate("l2_dc_vlan");
-    } catch (err) {
-      showTopoError("请求失败", String(err));
-    } finally {
-      btn.disabled = false;
-      btn.textContent = "⚡ 一键搭建二层VLAN拓扑";
-    }
+  document.getElementById("initL2VlanBtn").addEventListener("click", (e) => {
+    promptAndDeployBuiltin("l2_dc_vlan", e.currentTarget);
   });
 
-  document.getElementById("initVxlanBtn").addEventListener("click", async (e) => {
-    const btn = e.target;
-    btn.disabled = true;
-    btn.textContent = "搭建VXLAN拓扑中...";
-    try {
-      const resp = await fetch("/api/template/init", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ template: "vxlan_dc" })
-      });
-      const data = await resp.json();
-      if (!data.ok) {
-        showTopoError("搭建跨三层 VXLAN 模板失败", data.error || "未知错误");
-        return;
-      }
-      hideTopoError();
-      Object.assign(nodePositions, {
-        "netns:vm1":   { x: 20,   y: 125 },
-        "netns:leaf1": { x: 345,  y: 40 },
-        "netns:spine": { x: 680,  y: 15 },
-        "netns:leaf2": { x: 1015, y: 40 },
-        "netns:vm2":   { x: 1350, y: 125 }
-      });
-      savePositions();
-      showCmdEcho("✅ 已创建【双 Leaf 跨三层 VXLAN 大二层互通拓扑 (Underlay 路由 + Bridge + VNI 100)】（底层执行命令明细）", data.cmds || data.output);
-      await refreshEnvironment();
-      await fetchTopology();
-      const vxGrpKey = "netns:leaf1,netns:leaf2,netns:spine,netns:vm1,netns:vm2";
-      const grpSel = document.getElementById("topoGroupSel");
-      if (grpSel && [...grpSel.options].some(o => o.value === vxGrpKey)) {
-        grpSel.value = vxGrpKey;
-      }
-      fitTopoToView(true);
-      document.getElementById("tplSelect").value = "vxlan_dc";
-      applyTemplate("vxlan_dc");
-    } catch (err) {
-      showTopoError("请求失败", String(err));
-    } finally {
-      btn.disabled = false;
-      btn.textContent = "🚇 一键搭建VXLAN拓扑";
-    }
+  document.getElementById("initVxlanBtn").addEventListener("click", (e) => {
+    promptAndDeployBuiltin("vxlan_dc", e.currentTarget);
   });
 
   // ==================== 实时读取计数与一键 Up/Down ====================
@@ -3124,27 +3268,39 @@ INDEX_HTML = r"""<!DOCTYPE html>
         const x1 = leftToRight ? (ancA.box.x + ancA.box.w) : ancA.box.x;
         const x2 = leftToRight ? ancB.box.x : (ancB.box.x + ancB.box.w);
         const y1 = ancA.cy, y2 = ancB.cy;
-        const arcDrop = Math.min(90, Math.max(38, Math.abs(x2 - x1) * 0.11));
+        const avgY = (y1 + y2) / 2;
+        const minSpanX = Math.min(x1, x2), maxSpanX = Math.max(x1, x2);
+        // 检测两端 VTEP 之间的中间节点（如 spine）位于上方还是下方，自动反向拱起避免遮挡！
+        let midBlockedAbove = false;
+        Object.values(boxes).forEach(mb => {
+          if (mb.node.id === a.nodeId || mb.node.id === b.nodeId) return;
+          const mbCenterX = mb.x + mb.w / 2;
+          if (mbCenterX > minSpanX - 30 && mbCenterX < maxSpanX + 30) {
+            if ((mb.y + mb.h / 2) < avgY) midBlockedAbove = true;
+          }
+        });
+        const arcMag = Math.min(95, Math.max(46, Math.abs(x2 - x1) * 0.14));
         const c1x = x1 + (x2 - x1) * 0.28;
         const c2x = x1 + (x2 - x1) * 0.72;
-        const c1y = Math.max(y1, y2) + arcDrop;
-        const c2y = Math.max(y1, y2) + arcDrop;
+        const c1y = midBlockedAbove ? (Math.max(y1, y2) + arcMag) : (Math.min(y1, y2) - arcMag);
+        const c2y = c1y;
         const vxPath = `M ${x1} ${y1} C ${c1x} ${c1y}, ${c2x} ${c2y}, ${x2} ${y2}`;
         const vxUp = a.up && b.up;
         const vxPps = Math.max(liveLinkPps[`${a.nodeId}/${a.ifname}`] || 0, liveLinkPps[`${b.nodeId}/${b.ifname}`] || 0);
         const vxStroke = vxUp ? "#6366f1" : "#94a3b8";
 
-        htmlParts.push(`<path d="${vxPath}" fill="none" stroke="${vxStroke}" stroke-width="${vxPps >= 1 ? 3.0 : 2.3}" stroke-dasharray="8,5" opacity="0.9"/>`);
+        htmlParts.push(`<path d="${vxPath}" fill="none" stroke="${vxStroke}" stroke-width="${vxPps >= 1 ? 3.0 : 2.3}" stroke-dasharray="8,5" opacity="0.92"/>`);
         htmlParts.push(`<circle cx="${x1}" cy="${y1}" r="4.2" fill="${vxStroke}"/>`);
         htmlParts.push(`<circle cx="${x2}" cy="${y2}" r="4.2" fill="${vxStroke}"/>`);
 
         const mx = 0.125 * x1 + 0.375 * c1x + 0.375 * c2x + 0.125 * x2;
         const my = 0.125 * y1 + 0.375 * c1y + 0.375 * c2y + 0.125 * y2;
+        const vtepPair = (a.local && b.local) ? ` (${leftToRight ? a.local : b.local}⇄${leftToRight ? b.local : a.local})` : "";
         const rateSuffix = vxPps >= 1 ? ` · ${Math.round(vxPps)} pkt/s` : "";
-        const vxLbl = `🚇 VXLAN VNI ${a.vni}${rateSuffix}`;
-        const bw = Math.max(118, vxLbl.length * 6.8 + 18);
-        htmlParts.push(`<rect x="${mx - bw/2}" y="${my - 10}" width="${bw}" height="19" rx="9" fill="#eef2ff" stroke="#818cf8" stroke-width="1.2"/>`);
-        htmlParts.push(`<text x="${mx}" y="${my + 3}" text-anchor="middle" font-size="10.2" font-weight="700" fill="#4338ca" font-family="Consolas,monospace">${escHtml(vxLbl)}</text>`);
+        const vxLbl = `🚇 Overlay VXLAN VNI ${a.vni}${vtepPair}${rateSuffix}`;
+        const bw = Math.max(132, vxLbl.length * 6.6 + 20);
+        htmlParts.push(`<rect x="${mx - bw/2}" y="${my - 10}" width="${bw}" height="20" rx="9" fill="#eef2ff" stroke="#818cf8" stroke-width="1.25"/>`);
+        htmlParts.push(`<text x="${mx}" y="${my + 3.5}" text-anchor="middle" font-size="10.2" font-weight="700" fill="#4338ca" font-family="Consolas,monospace">${escHtml(vxLbl)}</text>`);
       }
     }
 
@@ -3237,9 +3393,9 @@ INDEX_HTML = r"""<!DOCTYPE html>
       const h = 32 + Math.max(1, buildNodeDisplayRows(n).length) * 26 + 10;
       const hasVx = (n.ifaces || []).some(i => i.kind === "vxlan");
       minX = Math.min(minX, pos.x);
-      minY = Math.min(minY, pos.y);
+      minY = Math.min(minY, pos.y - (hasVx ? 46 : 0));
       maxX = Math.max(maxX, pos.x + 276);
-      maxY = Math.max(maxY, pos.y + h + (hasVx ? 42 : 0));
+      maxY = Math.max(maxY, pos.y + h + (hasVx ? 46 : 0));
     });
 
     const cw = wrap.clientWidth || 1000;
@@ -4672,6 +4828,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
       const data = await resp.json();
       if (!data.ok) return;
       const list = data.templates || [];
+      cachedSavedTemplates = list;
       const sel = document.getElementById("savedTopoTplSel");
       const prev = selectIdAfter || sel.value;
       if (!list.length) {
@@ -5004,7 +5161,11 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 )
                 self._send_json(res)
             elif parsed.path == "/api/template/init":
-                self._send_json(run_template_init(str(body.get("template", ""))))
+                self._send_json(run_template_init(
+                    str(body.get("template", "")),
+                    clear_first=bool(body.get("clear_first", False)),
+                    current_ui_state=body.get("current_ui_state") if isinstance(body.get("current_ui_state"), dict) else None,
+                ))
             elif parsed.path == "/api/topo/netns":
                 act = str(body.get("action", "add"))
                 nm = str(body.get("name", ""))

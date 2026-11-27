@@ -32,14 +32,6 @@ if [ "$cmd" = "clean" ]; then
   exit 0
 fi
 
-# 若之前实验 A 的 sw/peer 还在，一并清理避免满屏混乱
-for old_ns in sw peer; do
-  if ip netns list | awk '{print $1}' | grep -qx "$old_ns"; then
-    pids=$(ip netns pids "$old_ns" 2>/dev/null || true)
-    [ -n "$pids" ] && kill $pids 2>/dev/null || true
-    ip netns del "$old_ns" 2>/dev/null || true
-  fi
-done
 clean_all
 
 logger -t TOPO_BUILD ">>> [模板构建] 开始搭建双交换机 LACP Trunk + VLAN 10/20 二层数据中心拓扑..."

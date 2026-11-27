@@ -35,13 +35,17 @@ stop_traffic() {
 
 do_clean() {
   stop_traffic
-  killall teamd 2>/dev/null || true
-  sleep 0.2
-  ip netns del sw 2>/dev/null || true
-  ip netns del peer 2>/dev/null || true
+  for ns in sw peer; do
+    if ip netns list | awk '{print $1}' | grep -qx "$ns"; then
+      pids=$(ip netns pids "$ns" 2>/dev/null || true)
+      [ -n "$pids" ] && kill $pids 2>/dev/null || true
+      ip netns del "$ns" 2>/dev/null || true
+    fi
+  done
+  rm -f /var/run/teamd/PortChannel0001.pid /var/run/teamd/PortChannel0001.sock /var/run/teamd/pc0.pid /var/run/teamd/pc0.sock
   ip link del sw-eth0 2>/dev/null || true
   ip link del sw-eth1 2>/dev/null || true
-  echo "[OK] 已清理 teamd、流量进程与 sw/peer 命名空间。"
+  echo "[OK] 已清理实验 A 的 teamd、流量进程与 sw/peer 命名空间。"
 }
 
 do_setup() {

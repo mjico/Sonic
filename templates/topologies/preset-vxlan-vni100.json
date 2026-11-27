@@ -10,7 +10,7 @@
     "nodePositions": {
       "netns:vm1": {
         "x": 20,
-        "y": 125
+        "y": 95
       },
       "netns:leaf1": {
         "x": 345,
@@ -18,7 +18,7 @@
       },
       "netns:spine": {
         "x": 680,
-        "y": 15
+        "y": 150
       },
       "netns:leaf2": {
         "x": 1015,
@@ -26,7 +26,7 @@
       },
       "netns:vm2": {
         "x": 1350,
-        "y": 125
+        "y": 95
       }
     },
     "viewTransform": {

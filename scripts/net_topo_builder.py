@@ -20,6 +20,15 @@ if _THIS_DIR not in sys.path:
 import lab_config
 
 SAFE_NAME_RE = re.compile(r"^[a-zA-Z0-9_.:-]+$")
+_UBUNTU_FAN_MAP_BUG_RE = re.compile(r"fan-map\s*(?:[0-9./:]+\s*)*(?=[,}])")
+
+
+def loads_ip_json(raw: str):
+    """兼容 Ubuntu 24.04 iproute2 在 ip -d -j link show (vxlan) 中输出非法裸词 `fan-map ` 导致 JSON 解析失败的问题"""
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError:
+        return json.loads(_UBUNTU_FAN_MAP_BUG_RE.sub("", raw))
 SAFE_CIDR_RE = re.compile(r"^[0-9a-fA-F:.]+/[0-9]{1,3}$")
 SAFE_IP_RE = re.compile(r"^[0-9a-fA-F:.]+$")
 
@@ -196,7 +205,7 @@ def discover_topology() -> dict:
         try:
             np = subprocess.run(prefix + ["ip", "-j", "netns", "list-id"], capture_output=True, text=True, timeout=2)
             if np.returncode == 0 and np.stdout.strip():
-                for entry in json.loads(np.stdout):
+                for entry in loads_ip_json(np.stdout):
                     if "nsid" in entry and "name" in entry:
                         n["nsid_map"][entry["nsid"]] = entry["name"]
         except Exception:
@@ -207,7 +216,7 @@ def discover_topology() -> dict:
         try:
             ap = subprocess.run(prefix + ["ip", "-j", "-4", "addr", "show"], capture_output=True, text=True, timeout=2.5)
             if ap.returncode == 0 and ap.stdout.strip():
-                for item in json.loads(ap.stdout):
+                for item in loads_ip_json(ap.stdout):
                     ifn = item.get("ifname", "")
                     addr_map[ifn] = [
                         f"{a['local']}/{a['prefixlen']}"
@@ -222,7 +231,7 @@ def discover_topology() -> dict:
         try:
             bvp = subprocess.run(prefix + ["bridge", "-j", "vlan", "show"], capture_output=True, text=True, timeout=2)
             if bvp.returncode == 0 and bvp.stdout.strip():
-                for bitem in json.loads(bvp.stdout):
+                for bitem in loads_ip_json(bvp.stdout):
                     bif = bitem.get("ifname", "")
                     if bif and "vlans" in bitem:
                         br_vlan_map[bif] = bitem["vlans"]
@@ -233,7 +242,7 @@ def discover_topology() -> dict:
         try:
             lp = subprocess.run(prefix + ["ip", "-d", "-s", "-j", "link", "show"], capture_output=True, text=True, timeout=3)
             if lp.returncode == 0 and lp.stdout.strip():
-                raw_links = json.loads(lp.stdout)
+                raw_links = loads_ip_json(lp.stdout)
                 # 记录哪些网桥开启了 vlan_filtering
                 vlan_aware_bridges = set()
                 for item in raw_links:
@@ -1238,7 +1247,7 @@ def create_vlan_subinterface(scope: str, parent_if: str, vlan_id: int, subif_nam
     # 检查父接口是否是网桥；若是网桥创建 SVI 网关口，需在网桥 self 上放行该 VLAN
     lp = subprocess.run(prefix + ["ip", "-d", "-j", "link", "show", "dev", parent_if], capture_output=True, text=True, timeout=2)
     if lp.returncode == 0 and lp.stdout.strip():
-        info = json.loads(lp.stdout)
+        info = loads_ip_json(lp.stdout)
         if info and (info[0].get("linkinfo") or {}).get("info_kind") == "bridge":
             run_checked(prefix + ["bridge", "vlan", "add", "vid", str(vid), "dev", parent_if, "self"], cmds, ignore_err=True)
 
