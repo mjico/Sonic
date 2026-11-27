@@ -643,6 +643,18 @@ INDEX_HTML = r"""<!DOCTYPE html>
     .res-table-wrap { max-height: 195px; overflow-y: auto; border: 1px solid #cbd5e1; border-radius: 6px; background: #fff; margin-bottom: 9px; }
     table.res-table { width: 100%; border-collapse: collapse; font-size: 12px; color: #1e293b; }
     table.res-table thead th { position: sticky; top: 0; background: #f1f5f9; color: #334155; font-weight: 700; padding: 5px 8px; border-bottom: 1px solid #cbd5e1; font-size: 11.5px; z-index: 1; }
+    /* 通用表头点击排序样式（支持原始矩形 ▬ / 递增 ▲ / 递减 ▼） */
+    th.sortable-th { cursor: pointer; user-select: none; transition: background .12s, color .12s; }
+    table.res-table thead th.sortable-th:hover,
+    table.cap-table thead th.sortable-th:hover { background: #dbeafe; color: #1d4ed8; }
+    .log-box thead th.sortable-th:hover { background: #1e3a5f; color: #e2e8f0; }
+    .th-sort-wrap { display: inline-flex; align-items: center; gap: 4px; vertical-align: middle; }
+    .sort-ico { display: inline-flex; align-items: center; justify-content: center; width: 12px; height: 12px; color: #94a3b8; opacity: 0.78; flex-shrink: 0; transition: color .12s, opacity .12s; }
+    .sort-ico svg { width: 10px; height: 10px; fill: currentColor; display: block; }
+    th.sortable-th.sort-active { color: #1f6feb !important; }
+    th.sortable-th.sort-active .sort-ico { color: #1f6feb; opacity: 1; }
+    .log-box thead th.sortable-th.sort-active { color: #38bdf8 !important; }
+    .log-box thead th.sortable-th.sort-active .sort-ico { color: #38bdf8; opacity: 1; }
     table.res-table tbody tr { border-bottom: 1px solid #e2e8f0; background: #fff; }
     table.res-table tbody tr:hover { background: #f0f7ff; }
     table.res-table td { padding: 4px 8px; vertical-align: middle; font-family: Consolas, "Microsoft YaHei", monospace; color: #1e293b; }
@@ -1535,6 +1547,136 @@ INDEX_HTML = r"""<!DOCTYPE html>
     localStorage.setItem(STORAGE_KEY, JSON.stringify(monitored));
   }
 
+  // ==================== 通用表格列点击排序引擎 (原始矩形 ▬ / 递增 ▲ / 递减 ▼) ====================
+  const tableSortState = {}; // { [tbodyId]: { colIdx: -1, dir: "none" } }
+
+  const SORT_ICONS = {
+    // 原始顺序：水平矩形
+    none: `<svg viewBox="0 0 12 12" aria-hidden="true"><rect x="1.5" y="4.6" width="9" height="2.8" rx="0.7"/></svg>`,
+    // 递增：向上三角形
+    asc: `<svg viewBox="0 0 12 12" aria-hidden="true"><polygon points="6,1.8 11,9.8 1,9.8"/></svg>`,
+    // 递减：向下三角形
+    desc: `<svg viewBox="0 0 12 12" aria-hidden="true"><polygon points="1,2.2 11,2.2 6,10.2"/></svg>`
+  };
+
+  function parseSortableIpNum(str) {
+    const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?:\/(\d{1,2}))?/.exec(str);
+    if (!m) return null;
+    const o1 = +m[1], o2 = +m[2], o3 = +m[3], o4 = +m[4];
+    if (o1 > 255 || o2 > 255 || o3 > 255 || o4 > 255) return null;
+    const ipVal = (((o1 * 256 + o2) * 256 + o3) * 256 + o4);
+    const pfx = m[5] !== undefined ? (+m[5] / 100) : 0;
+    return ipVal + pfx;
+  }
+
+  function compareTableCellText(rawA, rawB) {
+    const a = (rawA || "").trim();
+    const b = (rawB || "").trim();
+    const emptyA = !a || a === "-";
+    const emptyB = !b || b === "-";
+    if (emptyA && emptyB) return 0;
+    if (emptyA) return 1;
+    if (emptyB) return -1;
+
+    // 1. 纯数值比较 (如 No.、包长、相对时间)
+    if (/^-?\d+(?:\.\d+)?$/.test(a) && /^-?\d+(?:\.\d+)?$/.test(b)) {
+      return parseFloat(a) - parseFloat(b);
+    }
+
+    // 2. IPv4 / CIDR 网段按四段字节数值比较 (保证 10.0.1.2 < 10.0.1.10)
+    const ipA = parseSortableIpNum(a);
+    const ipB = parseSortableIpNum(b);
+    if (ipA !== null && ipB !== null && ipA !== ipB) {
+      return ipA - ipB;
+    }
+
+    // 3. 自然语言 + 数字感知比较 (如 eth2 < eth10、2口 < 10口)
+    return a.localeCompare(b, "zh-CN", { numeric: true, sensitivity: "base" });
+  }
+
+  function applyTableSort(tbodyId) {
+    const tbody = document.getElementById(tbodyId);
+    if (!tbody) return;
+    const rows = Array.from(tbody.querySelectorAll("tr"));
+    // 跳过只有一行空提示 (colspan) 的情况
+    if (rows.length <= 1 && rows[0] && rows[0].children.length === 1 && rows[0].children[0].hasAttribute("colspan")) {
+      return;
+    }
+    rows.forEach((tr, idx) => {
+      if (tr.dataset.origIdx === undefined) {
+        tr.dataset.origIdx = String(idx);
+      }
+    });
+
+    const st = tableSortState[tbodyId];
+    if (!st || st.dir === "none" || st.colIdx < 0) {
+      rows.sort((r1, r2) => (+r1.dataset.origIdx) - (+r2.dataset.origIdx));
+    } else {
+      const mul = st.dir === "asc" ? 1 : -1;
+      rows.sort((r1, r2) => {
+        const c1 = r1.children[st.colIdx] ? r1.children[st.colIdx].textContent : "";
+        const c2 = r2.children[st.colIdx] ? r2.children[st.colIdx].textContent : "";
+        const cmp = compareTableCellText(c1, c2);
+        if (cmp !== 0) return cmp * mul;
+        return (+r1.dataset.origIdx) - (+r2.dataset.origIdx);
+      });
+    }
+
+    const frag = document.createDocumentFragment();
+    rows.forEach(r => frag.appendChild(r));
+    tbody.appendChild(frag);
+  }
+
+  function refreshHeaderSortIcons(tableEl, tbodyId) {
+    const st = tableSortState[tbodyId] || { colIdx: -1, dir: "none" };
+    const ths = tableEl.querySelectorAll("thead tr th");
+    ths.forEach((th, idx) => {
+      if (!th.classList.contains("sortable-th")) return;
+      const ico = th.querySelector(".sort-ico");
+      const active = (st.colIdx === idx && st.dir !== "none");
+      th.classList.toggle("sort-active", active);
+      if (ico) {
+        ico.innerHTML = active ? SORT_ICONS[st.dir] : SORT_ICONS.none;
+      }
+    });
+  }
+
+  function initSortableTables() {
+    document.querySelectorAll("table").forEach(tableEl => {
+      const tbody = tableEl.querySelector("tbody[id]");
+      const theadRow = tableEl.querySelector("thead tr");
+      if (!tbody || !theadRow) return;
+      const tbodyId = tbody.id;
+      if (!tableSortState[tbodyId]) {
+        tableSortState[tbodyId] = { colIdx: -1, dir: "none" };
+      }
+
+      Array.from(theadRow.children).forEach((th, colIdx) => {
+        const label = th.textContent.trim();
+        // 「操作」按钮列不参与属性排序
+        if (!label || label === "操作") return;
+        th.classList.add("sortable-th");
+        th.title = "点击按「" + label + "」排序（依次切换：递增 ▲ → 递减 ▼ → 原始顺序 ▬）";
+        const origHtml = th.innerHTML;
+        th.innerHTML = `<span class="th-sort-wrap"><span>${origHtml}</span><span class="sort-ico">${SORT_ICONS.none}</span></span>`;
+
+        th.addEventListener("click", () => {
+          const cur = tableSortState[tbodyId];
+          let nextDir = "asc";
+          if (cur.colIdx === colIdx) {
+            nextDir = cur.dir === "none" ? "asc" : (cur.dir === "asc" ? "desc" : "none");
+          }
+          tableSortState[tbodyId] = {
+            colIdx: nextDir === "none" ? -1 : colIdx,
+            dir: nextDir
+          };
+          refreshHeaderSortIcons(tableEl, tbodyId);
+          applyTableSort(tbodyId);
+        });
+      });
+    });
+  }
+
   function loadMonitored() {
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
@@ -2110,7 +2252,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
         if (!capState.selectedNo && capState.packets.length > 0) {
           window.__selectCapPkt(capState.packets[0].no);
         }
-        if (document.getElementById("capAutoScrollChk").checked) {
+        if (document.getElementById("capAutoScrollChk").checked && (!tableSortState.capTableBody || tableSortState.capTableBody.dir === "none")) {
           const wrap = document.getElementById("capTableWrap");
           wrap.scrollTop = wrap.scrollHeight;
         }
@@ -2177,6 +2319,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
         <td class="col-info">${escHtml(p.info)}</td>
       </tr>`;
     }).join("");
+    applyTableSort("capTableBody");
   }
 
   window.__selectCapPkt = (pktNo) => {
@@ -2348,8 +2491,9 @@ INDEX_HTML = r"""<!DOCTYPE html>
           <td class="msg">${highlight(it.msg, q)}</td>
         </tr>`;
       }).join("");
+      applyTableSort("logBody");
 
-      if (document.getElementById("autoScrollChk").checked || forceScroll) {
+      if ((document.getElementById("autoScrollChk").checked || forceScroll) && (!tableSortState.logBody || tableSortState.logBody.dir === "none")) {
         tableWrap.scrollTop = tableWrap.scrollHeight;
       }
     } catch (_) {
@@ -3386,6 +3530,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
       </tr>`;
     });
     tbody.innerHTML = rows.join("") || `<tr><td colspan="6" style="text-align:center;color:#94a3b8;">暂无节点</td></tr>`;
+    applyTableSort("nsCrudTableBody");
   }
 
   window.__jumpToNodeIp = (scope) => {
@@ -3532,6 +3677,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
     });
 
     tbody.innerHTML = rows.join("") || `<tr><td colspan="6" style="text-align:center;color:#94a3b8;">暂无自定义虚拟连线</td></tr>`;
+    applyTableSort("vethCrudTableBody");
   }
 
   window.__toggleLinkQuick = async (scope, ifname, state) => {
@@ -3651,6 +3797,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
     });
 
     tbody.innerHTML = rows.join("") || `<tr><td colspan="6" style="text-align:center;color:#94a3b8;">当前节点暂无已配置的 IPv4 地址或路由</td></tr>`;
+    applyTableSort("ipRouteCrudTableBody");
   }
 
   function exitIpRouteEditMode() {
@@ -3737,6 +3884,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
       });
     });
     tbody.innerHTML = rows.join("") || `<tr><td colspan="7" style="text-align:center;color:#94a3b8;">当前暂无 LACP 聚合口或交换网桥</td></tr>`;
+    applyTableSort("aggCrudTableBody");
   }
 
   function exitAggEditMode() {
@@ -4473,6 +4621,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
   });
 
   // 启动加载
+  initSortableTables();
   syncUndoStorageAndBtn();
   loadMonitored();
   refreshSavedTemplates();
