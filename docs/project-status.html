@@ -191,9 +191,55 @@
       </tr>
       <tr>
         <td>扩展：LLDP、M-LAG、BGP EVPN Multi-Homing</td>
+        <td><span class="st st-wip">进行中</span></td>
+        <td><strong>M-LAG 与 DC L2 协议全景已于 11 月 27 日正式纳入专项任务</strong>（见下方第 2.5 节）。仓库已有 <code>src/sonic-swss/mclagsyncd/*</code>、<code>orchagent/mlagorch.cpp</code> 及 L2 协议全景矩阵底稿（<a href="iproute2-protocols.html">iproute2-protocols.html</a>）。</td>
+        <td>补拉 <code>sonic-iccpd</code> 与 <code>sonic-mclag.yang</code>，推进 M-LAG 原理、Use Case List 与四视图架构分析。</td>
+      </tr>
+    </table>
+
+    <h3 id="sec-tasks-1127">2.5 11 月 27 日新增专项任务分配与排期（Owner: Hu Hao）</h3>
+    <p class="note">按「协议领域知识 / SONiC 协议实现 / 协议开发工具实践」三大模块承接，结合仓库现有沉淀评估完成度，按 <strong>Phase 1（环境与领域基线）→ Phase 2（四视图代码深挖）→ Phase 3（北向管理模型收口）</strong> 三阶段推进：</p>
+    <table>
+      <tr><th style="width:108px;">排期</th><th style="width:140px;">模块 / 子项</th><th style="width:210px;">任务内容</th><th style="width:190px;">目标交付物</th><th style="width:72px;">状态</th><th>当前基础与待补缺口（下一步动作）</th></tr>
+      <tr>
+        <td><strong>Phase 1</strong><br><span style="color:#0e7c66;font-size:12px;">优先落地</span></td>
+        <td>协议开发工具实践<br><code>测试环境基础</code></td>
+        <td>LAG/M-LAG 测试环境设计及搭建：<br>1. 如何在 x86 环境上模拟多设备 Instance 的路由 LACP 协议交互场景</td>
+        <td>x86 多设备 Instance 路由 LACP（及 M-LAG）测试环境方案与实测模板</td>
+        <td><span class="st st-part">部分完成</span></td>
+        <td><strong>已有 75% 底座</strong>：已在单机多 <code>netns</code> + <code>teamd</code> + <code>FRR(OSPF/BGP)</code> 跑通三层 Routed LAG 交互（<code>lag-route</code> 模板与 Web 工作台），且已备好 <code>docker-sonic-vs</code> 镜像。<br><strong>下一步</strong>：① 固化多路由器节点 Routed PortChannel + BGP/OSPF 标准实验模板与设计文档；② 在 x86 拉起 <strong>2 台及以上 <code>docker-sonic-vs</code> 容器实例</strong>通过宿主机 <code>veth</code> 直连，实测容器级多设备 Routed LACP 与双 ToR M-LAG 交互。</td>
+      </tr>
+      <tr>
+        <td><strong>Phase 1</strong><br><span style="color:#0e7c66;font-size:12px;">并行整理</span></td>
+        <td>协议领域知识<br><code>LAG/M-LAG</code></td>
+        <td>DC-Switch 中主要部署哪些 L2 Protocol 及作用介绍</td>
+        <td>《L2 Protocol 在 DC Switch 中介绍》</td>
+        <td><span class="st st-part">部分完成</span></td>
+        <td><strong>已有 50% 底稿</strong>：<a href="iproute2-protocols.html">iproute2-protocols.html</a> 已有 L2 协议矩阵及 VLAN Trunk / Spine-Leaf VXLAN 场景。<br><strong>下一步</strong>：按 DC Switch（ToR / Leaf / Spine）分层视角收口专题文档，讲清 LLDP、VLAN/QinQ、STP/RSTP 防环兜底、LAG/M-LAG 双活接入、PFC/无损以太及向 EVPN Multi-Homing 演进的定位与协作关系。</td>
+      </tr>
+      <tr>
+        <td><strong>Phase 1</strong><br><span style="color:#0e7c66;font-size:12px;">并行整理</span></td>
+        <td>协议领域知识<br><code>LAG/M-LAG</code></td>
+        <td>LAG/M-LAG 协议基础及 DC-Switch 中作用</td>
+        <td>① 《LAG/M-LAG 协议基础介绍》<br>② 《LAG/M-LAG Use case List》</td>
+        <td><span class="st st-part">部分完成</span></td>
+        <td><strong>已有 60% 基础</strong>：LAG/LACP 状态机、哈希分担与断线倒换已完成（<a href="lag-lacp.pptx">lag-lacp.pptx</a> + 抓包实测）。<br><strong>下一步</strong>：① 补齐 <strong>M-LAG 核心机制</strong>（Peer-Link、Keepalive 双主检测、ICCP 状态同步、虚拟 System-ID 欺骗、MAC/ARP 同步、单边故障防环隔离）；② 输出标准 <strong>Use Case List</strong>（服务器双上联 Active-Active、跨机二层聚合、三层 Routed PortChannel、Anycast VTEP + M-LAG 协同、各类断纤/单机宕机倒换场景）。</td>
+      </tr>
+      <tr>
+        <td><strong>Phase 2</strong><br><span style="color:#1f6feb;font-size:12px;">核心攻坚</span></td>
+        <td>Sonic 协议实现<br><code>L2 Protocol</code></td>
+        <td>Sonic LACP/M-LAG 协议栈组件架构详解</td>
+        <td>《LACP/M-LAG 组件代码深度分析》，须含：<br><code>#1 Structure Model</code><br><code>#2 Runtime Model</code><br><code>#3 Dependency Model</code><br><code>#4 Deployment Model</code></td>
+        <td><span class="st st-part">部分完成</span></td>
+        <td><strong>已有 55% 基础</strong>：LACP 侧代码职责、消息时序与 <code>docker-teamd</code> 容器结构已拆解（<a href="src-overview.html">src-overview</a> / <a href="swss.html">swss</a> / <a href="teamd.html">teamd</a>），<code>sonic-swss</code> 内已含 <code>mclagsyncd</code> 与 <code>mlagorch.cpp</code>。<br><strong>下一步</strong>：① 补拉 <code>sonic-iccpd</code> 源码，打通 <code>iccpd ↔ mclagsyncd ↔ mlagorch / fdborch ↔ SAI</code> 全链路；② 严格按 <strong>4 大标准架构模型</strong>（静态结构、运行态事件流/时序、编译与运行期依赖、多容器部署拓扑）统一重构深度分析文档。</td>
+      </tr>
+      <tr>
+        <td><strong>Phase 3</strong><br><span style="color:#6d28d9;font-size:12px;">北向闭环</span></td>
+        <td>Sonic 协议实现<br><code>L2 Protocol</code></td>
+        <td>LACP/M-LAG 管理模型（Yang/gNMI/SNMP）</td>
+        <td>《LACP/M-LAG 的管理模型介绍》</td>
         <td><span class="st st-todo">未开始</span></td>
-        <td>L2 后续需求，当前只做 LAG/LACP（工作台已具备 OSPF/BGP/VXLAN/LLDP 抓包与基础实验能力，扩展矩阵见 <a href="iproute2-protocols.html">iproute2-protocols.html</a>）。</td>
-        <td>Option 选定后再排。</td>
+        <td><strong>已有线索</strong>：仓库已备 <code>src/yang/sonic-portchannel.yang</code> 及 CLI <code>lacp.py</code>。<br><strong>下一步</strong>：在 Phase 2 摸清底层 Redis 表项（<code>CONFIG_DB</code> / <code>STATE_DB</code> / <code>COUNTERS_DB</code>）后自下而上梳理北向三通道：① Native YANG（<code>sonic-portchannel</code> / <code>sonic-mclag</code>）与 OpenConfig YANG（<code>openconfig-lacp</code> / <code>openconfig-interfaces</code> / <code>openconfig-mclag</code>）映射；② <code>sonic-mgmt-framework</code>（translib）+ <code>gNMI</code> 读写与 Telemetry 订阅流；③ <code>sonic-snmpagent</code> 中 IEEE 802.3ad MIB（<code>dot3adAgg*</code>）与 IF-MIB 实现。</td>
       </tr>
     </table>
   </section>
@@ -235,7 +281,7 @@
       </tr>
       <tr>
         <td>2026-11-27</td>
-        <td>全站导航收口、协议调试蓝图、Clos VXLAN 模板与独立便携包构建：① 新建全站总导航门户 <a href="index.html">docs/index.html</a>（支持学习路径指引、分类筛选、实验台在线探活）并打通全部文档顶栏与 Web 服务 <code>/docs/</code>、<code>/README.md</code>、<code>.pptx</code> 直读路由；② 输出《<a href="iproute2-protocols.html">Linux iproute2 协议全景与守护进程调试平台扩展蓝图</a>》（规划 L2/L3/Overlay 矩阵与守护进程 A/B 对打、<code>gdbserver</code> 断点、三面透视镜、畸形帧注入四大调试子系统）；③ 持久化归档 <code>libteam</code> 状态机二次开发补丁 <code>patches/libteam-my-lacp.patch</code>（<code>scripts/build-teamd.sh</code> 支持首次自动打补丁），新增 <code>teamd</code> 自编译版/系统原装版进程级实时标识与 Web 一键切换开关、<code>syslog.1</code> 跨天轮转一键重查，同步完善 <a href="teamd-dev-guide.html#sec-step5">teamd-dev-guide.html</a> 与 <a href="teamd.html#dual-version">teamd.html</a> / <code>teamd.md</code> 双版本找回及排坑章节；④ 重构静态路由/ECMP 独立配置卡片（独立节点与出接口选择器、联动开启转发）并入库 <code>lag-route</code> 实验模板，同时为全站 6 张数据表格统一增加三态列点击排序（原始矩形 <code>▬</code> / 递增 <code>▲</code> / 递减 <code>▼</code>，支持 IPv4 数值与自然序号排序）；⑤ 内置数据中心「<code>2-Spine × 3-Leaf × 3-Host</code> 跨三层 ECMP + VXLAN 大二层互通（VNI 100）」预设模板（<code>scripts/vxlan-dc-lab.sh</code> 与 <code>templates/topologies/preset-vxlan-vni100.*</code>，支持多 VTEP 头端复制 FDB 导入导出与双 Spine 四层哈希分担）、修复 Ubuntu <code>iproute2</code> 在 VXLAN 下输出裸词 <code>fan-map</code> 导致拓扑连线解析失败的兼容性缺陷，并打通顶栏「加载配置并搭拓扑」统一清空备份/冲突检测弹窗与 SVG 上下分层 Clos 纵向 S 曲线及多 VTEP VXLAN 总线可视化；⑥ 新增实验台独立便携版构建脚本 <code>scripts/pack-workbench.py</code>（一键输出 <code>dist/net-workbench-portable.zip</code>，剔除全部开发文档、开发日志与 <code>src/*</code> 源码子模块，强制 LF 换行与 Unix <code>+x</code> 权限位，内置 <code>install.sh</code> / <code>start-workbench.sh</code> / <code>stop-workbench.sh</code> 及独立安装实操教程 <code>README.md</code> + <code>docs/index.html</code>）。</td>
+        <td>全站导航收口、协议调试蓝图、Clos VXLAN 模板与独立便携包构建：① 新建全站总导航门户 <a href="index.html">docs/index.html</a>（支持学习路径指引、分类筛选、实验台在线探活）并打通全部文档顶栏与 Web 服务 <code>/docs/</code>、<code>/README.md</code>、<code>.pptx</code> 直读路由；② 输出《<a href="iproute2-protocols.html">Linux iproute2 协议全景与守护进程调试平台扩展蓝图</a>》（规划 L2/L3/Overlay 矩阵与守护进程 A/B 对打、<code>gdbserver</code> 断点、三面透视镜、畸形帧注入四大调试子系统）；③ 持久化归档 <code>libteam</code> 状态机二次开发补丁 <code>patches/libteam-my-lacp.patch</code>（<code>scripts/build-teamd.sh</code> 支持首次自动打补丁），新增 <code>teamd</code> 自编译版/系统原装版进程级实时标识与 Web 一键切换开关、<code>syslog.1</code> 跨天轮转一键重查，同步完善 <a href="teamd-dev-guide.html#sec-step5">teamd-dev-guide.html</a> 与 <a href="teamd.html#dual-version">teamd.html</a> / <code>teamd.md</code> 双版本找回及排坑章节；④ 重构静态路由/ECMP 独立配置卡片（独立节点与出接口选择器、联动开启转发）并入库 <code>lag-route</code> 实验模板，同时为全站 6 张数据表格统一增加三态列点击排序（原始矩形 <code>▬</code> / 递增 <code>▲</code> / 递减 <code>▼</code>，支持 IPv4 数值与自然序号排序）；⑤ 内置数据中心「<code>2-Spine × 3-Leaf × 3-Host</code> 跨三层 ECMP + VXLAN 大二层互通（VNI 100）」预设模板（<code>scripts/vxlan-dc-lab.sh</code> 与 <code>templates/topologies/preset-vxlan-vni100.*</code>，支持多 VTEP 头端复制 FDB 导入导出与双 Spine 四层哈希分担）、修复 Ubuntu <code>iproute2</code> 在 VXLAN 下输出裸词 <code>fan-map</code> 导致拓扑连线解析失败的兼容性缺陷，并打通顶栏「加载配置并搭拓扑」统一清空备份/冲突检测弹窗与 SVG 上下分层 Clos 纵向 S 曲线及多 VTEP VXLAN 总线可视化；⑥ 新增实验台独立便携版构建脚本 <code>scripts/pack-workbench.py</code>（一键输出 <code>dist/net-workbench-portable.zip</code>，剔除全部开发文档、开发日志与 <code>src/*</code> 源码子模块，强制 LF 换行与 Unix <code>+x</code> 权限位，内置 <code>install.sh</code> / <code>start-workbench.sh</code> / <code>stop-workbench.sh</code> 及独立安装实操教程 <code>README.md</code> + <code>docs/index.html</code>）；⑦ 录入 <a href="#sec-tasks-1127">11 月 27 日新增专项任务表（Owner: Hu Hao）</a>，完成 DC-Switch L2 协议全景、LAG/M-LAG 基础与 Use Case List、YANG/gNMI/SNMP 管理模型、LACP/M-LAG 四视图架构深度分析及 x86 多 Instance 路由 LACP 环境的完成度盘点与三阶段推进排期。</td>
       </tr>
     </table>
     <p class="warn">下次更新：只改第 2 节对应行的状态、说明、下一步，并在本表加一行日期。不要另开一份进度文档。</p>
