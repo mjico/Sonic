@@ -318,7 +318,7 @@ def discover_topology() -> dict:
                         "mtu": item.get("mtu", 1500),
                         "mac": item.get("address", ""),
                         "admin_up": "UP" in flags,
-                        "carrier": ("LOWER_UP" in flags) or (ifn == "lo" and "UP" in flags) or (kind in ("dummy", "vrf") and "UP" in flags),
+                        "carrier": ("LOWER_UP" in flags) or (ifn == "lo" and "UP" in flags) or (kind in ("dummy", "vrf", "vxlan") and "UP" in flags),
                         "operstate": item.get("operstate", "UNKNOWN"),
                         "ips": iface_ips,
                         "tx": int(tx_pkts),
@@ -1946,6 +1946,8 @@ def export_topology_script(only_nodes: list[str] | None = None) -> str:
                 lines.append(f"{pfx}ip link set dev {ifn} master {shlex.quote(iface['master'])}")
             elif iface.get("master") and iface.get("slave_kind") in ("bridge", "vrf"):
                 lines.append(f"{pfx}ip link set dev {ifn} master {shlex.quote(iface['master'])}")
+            if iface.get("mtu") and int(iface["mtu"]) != 1500 and iface["kind"] not in ("loopback", "vxlan", "bridge", "vrf", "dummy"):
+                lines.append(f"{pfx}ip link set dev {ifn} mtu {int(iface['mtu'])}")
             if iface["admin_up"] and iface.get("slave_kind") != "team":
                 lines.append(f"{pfx}ip link set dev {ifn} up")
             if iface.get("bridge_vlans") and iface.get("master"):

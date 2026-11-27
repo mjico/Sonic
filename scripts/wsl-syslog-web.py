@@ -33,6 +33,7 @@ import packet_capture
 TRAFFIC_GEN_SCRIPT = os.path.join(SCRIPT_DIR, "traffic-gen.py")
 LAB_A_SCRIPT = os.path.join(SCRIPT_DIR, "lacp-failover-lab.sh")
 LAB_L2_VLAN_SCRIPT = os.path.join(SCRIPT_DIR, "l2-dc-vlan-lab.sh")
+LAB_VXLAN_SCRIPT = os.path.join(SCRIPT_DIR, "vxlan-dc-lab.sh")
 
 SYSLOG_PATH, SYSLOG_ROTATED = lab_config.resolve_syslog_paths()
 
@@ -434,6 +435,11 @@ def run_template_init(template_id: str) -> dict:
             raise RuntimeError(f"未找到脚本: {LAB_L2_VLAN_SCRIPT}")
         emit_lab_log("LAB_ACTION", ">>> [模板初始化] 正在构建双交换机 LACP Trunk + VLAN 10/20 二层数据中心拓扑...")
         return topo_builder.run_script_with_trace(LAB_L2_VLAN_SCRIPT, "setup", timeout=30.0)
+    if template_id == "vxlan_dc":
+        if not os.path.exists(LAB_VXLAN_SCRIPT):
+            raise RuntimeError(f"未找到脚本: {LAB_VXLAN_SCRIPT}")
+        emit_lab_log("LAB_ACTION", ">>> [模板初始化] 正在构建双 Leaf 跨三层 VXLAN (Underlay 路由 + Bridge + VNI 100) 大二层互通拓扑...")
+        return topo_builder.run_script_with_trace(LAB_VXLAN_SCRIPT, "setup", timeout=30.0)
     raise ValueError(f"未知初始化模板: {template_id}")
 
 
@@ -777,6 +783,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
         <span>快速配置模板：</span>
         <select id="tplSelect">
           <option value="">-- 自定义（当前自由配置） --</option>
+          <option value="vxlan_dc">模板：三层Overlay（双Leaf跨三层VXLAN大二层 · VNI 100）</option>
           <option value="l2_dc_vlan">模板：二层数据中心（双交换机 LACP Trunk + VLAN 10/20）</option>
           <option value="lab_a_multi">模板：实验 A（sw ↔ peer 双线 LAG · 32流负载均衡）</option>
           <option value="lab_a_single">模板：实验 A（单流对照 · 1条流固定走单线）</option>
@@ -786,6 +793,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
         <button id="applyTplBtn" class="primary" title="仅套用监控卡片与发流表单">加载配置</button>
         <button id="initLabABtn" title="在 WSL 中重建实验 A (sw <-> peer)">重建实验A拓扑</button>
         <button id="initL2VlanBtn" class="teal" title="在 WSL 中一键搭建 sw1/sw2 双交换机 LACP Trunk + VLAN 10/20 四台服务器拓扑">⚡ 一键搭建二层VLAN拓扑</button>
+        <button id="initVxlanBtn" style="background:#4f46e5;color:#fff;border-color:#4338ca;" title="一键搭建 vm1 ── leaf1(VTEP 1.1.1.1) ══ spine(纯三层路由) ══ leaf2(VTEP 2.2.2.2) ── vm2 跨三层 VXLAN VNI 100 大二层互通拓扑（独立命名空间，不清理现有的 sw/peer/test 等节点）">🚇 一键搭建VXLAN拓扑</button>
       </div>
       <div class="status-pill" id="statusPill">连接中...</div>
     </div>
@@ -1922,6 +1930,31 @@ INDEX_HTML = r"""<!DOCTYPE html>
       logSourceSel.value = "docker:vs";
       searchInput.value = PRESET_PATTERNS.sonic;
       syncPresetActiveState();
+    } else if (tplId === "vxlan_dc") {
+      monitored = [
+        { scope: "netns:vm1",   ifname: "vm1-eth0" },
+        { scope: "netns:leaf1", ifname: "vxlan100" },
+        { scope: "netns:leaf1", ifname: "leaf1-ul0" },
+        { scope: "netns:spine", ifname: "spine-eth1" },
+        { scope: "netns:leaf2", ifname: "vxlan100" },
+        { scope: "netns:vm2",   ifname: "vm2-eth0" }
+      ];
+      saveMonitored();
+      if ([...tfTxScope.options].some(o => o.value === "netns:vm1")) tfTxScope.value = "netns:vm1";
+      if ([...tfSinkScope.options].some(o => o.value === "netns:vm2")) tfSinkScope.value = "netns:vm2";
+      tfSrcIp.value = "10.100.0.1";
+      tfDstIp.value = "10.100.0.2";
+      tfDstPort.value = "10000";
+      tfFlows.value = "16";
+      tfPps.value = "200";
+      tfSize.value = "128";
+      const pSel = document.getElementById("pingScopeSel");
+      const pDst = document.getElementById("pingDstInput");
+      if (pSel && [...pSel.options].some(o => o.value === "netns:vm1")) pSel.value = "netns:vm1";
+      if (pDst) pDst.value = "10.100.0.2";
+      logSourceSel.value = "wsl";
+      searchInput.value = PRESET_PATTERNS.routing;
+      syncPresetActiveState();
     } else if (tplId === "l2_dc_vlan") {
       monitored = [
         { scope: "netns:sw1", ifname: "sw1-po1" },
@@ -2035,6 +2068,49 @@ INDEX_HTML = r"""<!DOCTYPE html>
     } finally {
       btn.disabled = false;
       btn.textContent = "⚡ 一键搭建二层VLAN拓扑";
+    }
+  });
+
+  document.getElementById("initVxlanBtn").addEventListener("click", async (e) => {
+    const btn = e.target;
+    btn.disabled = true;
+    btn.textContent = "搭建VXLAN拓扑中...";
+    try {
+      const resp = await fetch("/api/template/init", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ template: "vxlan_dc" })
+      });
+      const data = await resp.json();
+      if (!data.ok) {
+        showTopoError("搭建跨三层 VXLAN 模板失败", data.error || "未知错误");
+        return;
+      }
+      hideTopoError();
+      Object.assign(nodePositions, {
+        "netns:vm1":   { x: 20,   y: 125 },
+        "netns:leaf1": { x: 345,  y: 40 },
+        "netns:spine": { x: 680,  y: 15 },
+        "netns:leaf2": { x: 1015, y: 40 },
+        "netns:vm2":   { x: 1350, y: 125 }
+      });
+      savePositions();
+      showCmdEcho("✅ 已创建【双 Leaf 跨三层 VXLAN 大二层互通拓扑 (Underlay 路由 + Bridge + VNI 100)】（底层执行命令明细）", data.cmds || data.output);
+      await refreshEnvironment();
+      await fetchTopology();
+      const vxGrpKey = "netns:leaf1,netns:leaf2,netns:spine,netns:vm1,netns:vm2";
+      const grpSel = document.getElementById("topoGroupSel");
+      if (grpSel && [...grpSel.options].some(o => o.value === vxGrpKey)) {
+        grpSel.value = vxGrpKey;
+      }
+      fitTopoToView(true);
+      document.getElementById("tplSelect").value = "vxlan_dc";
+      applyTemplate("vxlan_dc");
+    } catch (err) {
+      showTopoError("请求失败", String(err));
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "🚇 一键搭建VXLAN拓扑";
     }
   });
 
@@ -3017,6 +3093,61 @@ INDEX_HTML = r"""<!DOCTYPE html>
       }
     });
 
+    // 1.5 画跨三层 VXLAN Overlay 逻辑隧道虚线弧（连接同 VNI 的对端 VTEP vxlan 接口）
+    const vxEndpoints = [];
+    visibleNodes.forEach(n => {
+      (n.ifaces || []).forEach(ifc => {
+        if (ifc.kind === "vxlan" && ifc.vlan_id) {
+          vxEndpoints.push({
+            nodeId: n.id,
+            ifname: ifc.ifname,
+            vni: ifc.vlan_id,
+            local: ifc.vxlan_local || "",
+            remote: ifc.vxlan_remote || "",
+            up: !!ifc.admin_up
+          });
+        }
+      });
+    });
+    for (let i = 0; i < vxEndpoints.length; i++) {
+      for (let j = i + 1; j < vxEndpoints.length; j++) {
+        const a = vxEndpoints[i], b = vxEndpoints[j];
+        if (a.nodeId === b.nodeId || a.vni !== b.vni) continue;
+        const staticMatch = a.remote && b.local && a.remote === b.local && (!b.remote || b.remote === a.local);
+        const evpnMatch = !a.remote && !b.remote;
+        if (!staticMatch && !evpnMatch) continue;
+        const ancA = ifaceAnchor[`${a.nodeId}/${a.ifname}`];
+        const ancB = ifaceAnchor[`${b.nodeId}/${b.ifname}`];
+        if (!ancA || !ancB) continue;
+
+        const leftToRight = ancA.box.x <= ancB.box.x;
+        const x1 = leftToRight ? (ancA.box.x + ancA.box.w) : ancA.box.x;
+        const x2 = leftToRight ? ancB.box.x : (ancB.box.x + ancB.box.w);
+        const y1 = ancA.cy, y2 = ancB.cy;
+        const arcDrop = Math.min(90, Math.max(38, Math.abs(x2 - x1) * 0.11));
+        const c1x = x1 + (x2 - x1) * 0.28;
+        const c2x = x1 + (x2 - x1) * 0.72;
+        const c1y = Math.max(y1, y2) + arcDrop;
+        const c2y = Math.max(y1, y2) + arcDrop;
+        const vxPath = `M ${x1} ${y1} C ${c1x} ${c1y}, ${c2x} ${c2y}, ${x2} ${y2}`;
+        const vxUp = a.up && b.up;
+        const vxPps = Math.max(liveLinkPps[`${a.nodeId}/${a.ifname}`] || 0, liveLinkPps[`${b.nodeId}/${b.ifname}`] || 0);
+        const vxStroke = vxUp ? "#6366f1" : "#94a3b8";
+
+        htmlParts.push(`<path d="${vxPath}" fill="none" stroke="${vxStroke}" stroke-width="${vxPps >= 1 ? 3.0 : 2.3}" stroke-dasharray="8,5" opacity="0.9"/>`);
+        htmlParts.push(`<circle cx="${x1}" cy="${y1}" r="4.2" fill="${vxStroke}"/>`);
+        htmlParts.push(`<circle cx="${x2}" cy="${y2}" r="4.2" fill="${vxStroke}"/>`);
+
+        const mx = 0.125 * x1 + 0.375 * c1x + 0.375 * c2x + 0.125 * x2;
+        const my = 0.125 * y1 + 0.375 * c1y + 0.375 * c2y + 0.125 * y2;
+        const rateSuffix = vxPps >= 1 ? ` · ${Math.round(vxPps)} pkt/s` : "";
+        const vxLbl = `🚇 VXLAN VNI ${a.vni}${rateSuffix}`;
+        const bw = Math.max(118, vxLbl.length * 6.8 + 18);
+        htmlParts.push(`<rect x="${mx - bw/2}" y="${my - 10}" width="${bw}" height="19" rx="9" fill="#eef2ff" stroke="#818cf8" stroke-width="1.2"/>`);
+        htmlParts.push(`<text x="${mx}" y="${my + 3}" text-anchor="middle" font-size="10.2" font-weight="700" fill="#4338ca" font-family="Consolas,monospace">${escHtml(vxLbl)}</text>`);
+      }
+    }
+
     // 2. 画每个节点框与内部接口行
     Object.values(boxes).forEach(b => {
       const n = b.node;
@@ -3104,10 +3235,11 @@ INDEX_HTML = r"""<!DOCTYPE html>
     vis.forEach(n => {
       const pos = nodePositions[n.id] || { x: 24, y: 24 };
       const h = 32 + Math.max(1, buildNodeDisplayRows(n).length) * 26 + 10;
+      const hasVx = (n.ifaces || []).some(i => i.kind === "vxlan");
       minX = Math.min(minX, pos.x);
       minY = Math.min(minY, pos.y);
       maxX = Math.max(maxX, pos.x + 276);
-      maxY = Math.max(maxY, pos.y + h);
+      maxY = Math.max(maxY, pos.y + h + (hasVx ? 42 : 0));
     });
 
     const cw = wrap.clientWidth || 1000;
