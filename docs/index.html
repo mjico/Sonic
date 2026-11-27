@@ -1,0 +1,641 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SONiC LAG/LACP 协议栈研发与通用网络实验平台 — 总导航主页</title>
+  <style>
+    :root {
+      --navy: #0b2545;
+      --navy-light: #133c6d;
+      --blue: #1f6feb;
+      --teal: #0e7c66;
+      --amber: #b45309;
+      --purple: #6d28d9;
+      --bg: #f4f7fb;
+      --card: #ffffff;
+      --border: #e2e8f0;
+      --muted: #64748b;
+      --ink: #1c2834;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: "Microsoft YaHei", "Segoe UI", sans-serif;
+      line-height: 1.6;
+    }
+    main { max-width: 1180px; margin: 0 auto; padding: 26px 20px 76px; }
+
+    /* Hero Banner */
+    .hero {
+      background: linear-gradient(135deg, #0b2545 0%, #134074 58%, #0e7c66 100%);
+      color: #fff;
+      padding: 32px 36px;
+      border-radius: 14px;
+      box-shadow: 0 6px 20px rgba(11, 37, 69, 0.14);
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 20px;
+    }
+    .hero-left { max-width: 720px; }
+    .hero h1 { margin: 0 0 10px; font-size: 27px; letter-spacing: 0.3px; }
+    .hero p { margin: 0; color: #dbeafe; font-size: 14.5px; }
+    .status-bar {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      margin-top: 14px;
+      padding: 5px 12px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.13);
+      font-size: 12.5px;
+      font-family: Consolas, "Microsoft YaHei", monospace;
+      color: #a7f3d0;
+    }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: #34d399; display: inline-block; }
+    .dot.offline { background: #fbbf24; }
+
+    .hero-actions { display: flex; flex-direction: column; gap: 10px; min-width: 240px; }
+    .btn-hero {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 11px 20px;
+      border-radius: 9px;
+      font-size: 14.5px;
+      font-weight: 700;
+      text-decoration: none;
+      transition: transform 0.15s, box-shadow 0.15s;
+    }
+    .btn-hero:hover { transform: translateY(-1px); box-shadow: 0 4px 12px rgba(0,0,0,0.18); }
+    .btn-primary { background: #10b981; color: #ffffff; }
+    .btn-secondary { background: rgba(255,255,255,0.16); color: #ffffff; border: 1px solid rgba(255,255,255,0.28); font-weight: 600; font-size: 13.5px; }
+
+    /* Recommended Path */
+    .journey {
+      background: #fff;
+      margin: 18px 0;
+      padding: 16px 20px;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      box-shadow: 0 1px 3px rgba(11,37,69,0.04);
+    }
+    .journey-title { font-size: 13px; font-weight: 700; color: var(--muted); text-transform: uppercase; margin-bottom: 10px; }
+    .journey-steps {
+      display: grid;
+      grid-template-columns: repeat(5, 1fr);
+      gap: 10px;
+    }
+    @media (max-width: 960px) { .journey-steps { grid-template-columns: 1fr 1fr; } }
+    @media (max-width: 560px) { .journey-steps { grid-template-columns: 1fr; } }
+    .j-step {
+      display: block;
+      text-decoration: none;
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      border-radius: 8px;
+      padding: 10px 12px;
+      color: var(--ink);
+      transition: border-color 0.15s, background 0.15s;
+    }
+    .j-step:hover { border-color: var(--blue); background: #eff6ff; }
+    .j-num { font-size: 11.5px; font-weight: 700; color: var(--blue); font-family: Consolas, monospace; }
+    .j-name { font-size: 13.5px; font-weight: 700; color: var(--navy); margin-top: 2px; }
+    .j-desc { font-size: 11.8px; color: var(--muted); margin-top: 2px; }
+
+    /* Filter & Search Toolbar */
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin: 20px 0 14px;
+    }
+    .pills { display: flex; flex-wrap: wrap; gap: 8px; }
+    .pill {
+      padding: 6px 14px;
+      border-radius: 999px;
+      border: 1px solid #cbd5e1;
+      background: #fff;
+      color: #334155;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .pill:hover { border-color: var(--blue); color: var(--blue); }
+    .pill.active { background: var(--navy); color: #fff; border-color: var(--navy); }
+    .search-input {
+      min-width: 260px;
+      padding: 7px 13px;
+      border-radius: 8px;
+      border: 1px solid #cbd5e1;
+      font-size: 13.5px;
+      font-family: inherit;
+      background: #fff;
+    }
+    .search-input:focus { outline: none; border-color: var(--blue); box-shadow: 0 0 0 3px rgba(31,111,235,0.12); }
+
+    /* Category Section & Cards Grid */
+    .cat-section { margin: 22px 0 28px; }
+    .cat-head {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin: 0 0 12px;
+      font-size: 18px;
+      font-weight: 700;
+      color: var(--navy);
+      border-left: 4px solid var(--blue);
+      padding-left: 10px;
+    }
+    .cat-head.teal { border-left-color: var(--teal); }
+    .cat-head.purple { border-left-color: var(--purple); }
+    .cat-head.amber { border-left-color: var(--amber); }
+    .cat-sub { font-size: 13px; font-weight: 400; color: var(--muted); }
+
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(345px, 1fr));
+      gap: 16px;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 18px 20px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      box-shadow: 0 1px 3px rgba(11,37,69,0.05);
+      transition: transform 0.15s, box-shadow 0.15s, border-color 0.15s;
+    }
+    .card:hover {
+      transform: translateY(-2px);
+      box-shadow: 0 8px 18px rgba(11,37,69,0.09);
+      border-color: #93c5fd;
+    }
+    .card.featured {
+      border: 1.5px solid #34d399;
+      background: linear-gradient(180deg, #f0fdf4 0%, #ffffff 42%);
+    }
+    .card-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; margin-bottom: 8px; }
+    .card-title { margin: 0; font-size: 16.5px; font-weight: 700; color: var(--navy); }
+    .card-title a { color: inherit; text-decoration: none; }
+    .card-title a:hover { color: var(--blue); }
+    .tag {
+      font-size: 11.5px;
+      font-weight: 600;
+      padding: 2px 9px;
+      border-radius: 999px;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .tag-app { background: #d1fae5; color: #065f46; }
+    .tag-dev { background: #e0e7ff; color: #3730a3; }
+    .tag-arch { background: #e8f1fe; color: #1f6feb; }
+    .tag-doc { background: #fef3c7; color: #92400e; }
+
+    .card-desc { margin: 6px 0 14px; font-size: 13.5px; color: #475569; }
+    .card-highlights {
+      margin: 0 0 14px;
+      padding-left: 18px;
+      font-size: 12.8px;
+      color: #334155;
+    }
+    .card-highlights li { margin: 3px 0; }
+
+    .card-foot {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding-top: 12px;
+      border-top: 1px dashed #e2e8f0;
+      font-size: 12.5px;
+    }
+    .path-code {
+      font-family: Consolas, monospace;
+      color: var(--muted);
+      font-size: 12px;
+    }
+    .links { display: flex; gap: 8px; align-items: center; }
+    .btn-link {
+      display: inline-block;
+      padding: 4px 11px;
+      border-radius: 6px;
+      background: #eff6ff;
+      color: var(--blue);
+      font-weight: 600;
+      text-decoration: none;
+      transition: background 0.15s;
+    }
+    .btn-link:hover { background: #dbeafe; }
+    .btn-link.green { background: #0e7c66; color: #fff; }
+    .btn-link.green:hover { background: #0b6352; }
+    .alt-link { color: var(--muted); text-decoration: none; font-size: 12px; }
+    .alt-link:hover { color: var(--blue); text-decoration: underline; }
+
+    footer {
+      margin-top: 36px;
+      text-align: center;
+      font-size: 12.5px;
+      color: var(--muted);
+    }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+<main>
+  <!-- Hero -->
+  <div class="hero">
+    <div class="hero-left">
+      <h1>SONiC LAG/LACP 协议栈研发与通用网络实验平台</h1>
+      <p>集「可视化二/三层网络拓扑编排 · 在线多协议抓包解码 · SONiC 源码架构拆解 · <code>teamd</code> 协议栈二次开发与守护进程调试」于一体的总导航门户。</p>
+      <div class="status-bar" id="liveStatusBar">
+        <span class="dot offline" id="liveDot"></span>
+        <span id="liveStatusText">正在检测本地实验工作台服务状态...</span>
+      </div>
+    </div>
+    <div class="hero-actions">
+      <a id="workbenchHeroBtn" href="/" class="btn-hero btn-primary">🚀 打开可视化网络实验工作台</a>
+      <a href="project-status.html" class="btn-hero btn-secondary">📊 查看需求、计划与开发日志</a>
+    </div>
+  </div>
+
+  <!-- 5-Step Journey -->
+  <div class="journey">
+    <div class="journey-title">🧭 推荐上手与研发路径（按顺序点击即可串联全流程）</div>
+    <div class="journey-steps">
+      <a class="j-step" href="../README.md" target="_blank">
+        <div class="j-num">STEP 01</div>
+        <div class="j-name">跨平台环境部署</div>
+        <div class="j-desc">Linux / WSL2 一键体检与 lab.env 配置</div>
+      </a>
+      <a class="j-step" href="src-overview.html">
+        <div class="j-num">STEP 02</div>
+        <div class="j-name">吃透 SONiC 架构</div>
+        <div class="j-desc">CLI → Redis → teamd → SAI 全链路拆解</div>
+      </a>
+      <a class="j-step workbench-link" href="/">
+        <div class="j-num">STEP 03</div>
+        <div class="j-name">可视化拓扑与抓包实验</div>
+        <div class="j-desc">双机 LAG 断线倒换、VLAN、OSPF/BGP 实测</div>
+      </a>
+      <a class="j-step" href="teamd-dev-guide.html">
+        <div class="j-num">STEP 04</div>
+        <div class="j-name">teamd 源码二次开发</div>
+        <div class="j-desc">改 C 状态机 → 秒级编译 → 日志验证</div>
+      </a>
+      <a class="j-step" href="iproute2-protocols.html#sec-daemon-debug">
+        <div class="j-num">STEP 05</div>
+        <div class="j-name">平台与守护进程调试扩展</div>
+        <div class="j-desc">iproute2 全景、GDB 断点与异常帧注入规划</div>
+      </a>
+    </div>
+  </div>
+
+  <!-- Filter & Search -->
+  <div class="toolbar">
+    <div class="pills" id="catPills">
+      <button class="pill active" data-cat="all">全部资源 (11)</button>
+      <button class="pill" data-cat="workbench">🛠️ 交互工作台与部署 (2)</button>
+      <button class="pill" data-cat="dev">💻 二次开发与扩展蓝图 (2)</button>
+      <button class="pill" data-cat="arch">🏗️ SONiC 架构与源码 (4)</button>
+      <button class="pill" data-cat="lab">📖 实验手册、看板与讲稿 (3)</button>
+    </div>
+    <input type="search" id="searchInput" class="search-input" placeholder="🔍 搜索页面标题、协议名、组件名（如 LACP / GDB / SWSS / VXLAN）...">
+  </div>
+
+  <!-- 1. 交互工作台与跨平台部署 -->
+  <div class="cat-section" data-section="workbench">
+    <h2 class="cat-head teal">🛠️ 交互工作台与环境部署 <span class="cat-sub">实时拓扑编排、流量仿真、在线抓包与跨平台配置</span></h2>
+    <div class="grid">
+      <article class="card featured" data-cat="workbench" data-kw="工作台 拓扑 veth lag lacp vlan bridge ospf bgp frr ecmp vxlan vrf 抓包 tcpdump pcap 发流 syslog">
+        <div>
+          <div class="card-top">
+            <h3 class="card-title"><a class="workbench-link" href="/">通用可视化网络实验工作台</a></h3>
+            <span class="tag tag-app">实时 Web 应用</span>
+          </div>
+          <p class="card-desc">零外部依赖的本地全栈网络仿真与排障中心，支持宿主机、多 <code>ip netns</code> 命名空间与 Docker 容器统一纳管。</p>
+          <ul class="card-highlights">
+            <li>无界缩放 SVG 实时拓扑图、自定义模板保存/恢复、四类资源 CRUD 总览表与依赖拦截</li>
+            <li>一键编排 LACP 聚合、VLAN Access/Trunk、ECMP 多路径、VXLAN、VRF 及 FRR OSPF/BGP</li>
+            <li>内置 32 流 UDP 发流器、毫秒级 pps 速率监控、在线 LACPDU/VLAN/BGP 抓包拆解与 Syslog 追踪</li>
+          </ul>
+        </div>
+        <div class="card-foot">
+          <span class="path-code">scripts/wsl-syslog-web.py</span>
+          <div class="links">
+            <a class="btn-link green workbench-link" href="/">进入工作台 →</a>
+          </div>
+        </div>
+      </article>
+
+      <article class="card" data-cat="workbench" data-kw="readme 部署 跨平台 linux wsl2 lab.env 配置文件 setup-env 内核 config_net_team 克隆">
+        <div>
+          <div class="card-top">
+            <h3 class="card-title"><a href="../README.md" target="_blank">工程跨平台部署与 <code>lab.env</code> 配置说明</a></h3>
+            <span class="tag tag-app">部署总入口</span>
+          </div>
+          <p class="card-desc">从新电脑 <code>git clone --recurse-submodules</code> 到完整跑通全部功能的标准指南（覆盖原生 Linux 与 Windows WSL2）。</p>
+          <ul class="card-highlights">
+            <li>原生 Linux vs Windows WSL2 内核与软件包依赖对比表</li>
+            <li>一键环境体检与依赖安装脚本 <code>scripts/setup-env.sh</code> 使用说明</li>
+            <li>统一配置文件 <code>lab.env</code> 全量参数速查表</li>
+          </ul>
+        </div>
+        <div class="card-foot">
+          <span class="path-code">README.md · lab.env.example</span>
+          <div class="links">
+            <a class="btn-link" href="../README.md" target="_blank">阅读 README</a>
+            <a class="alt-link" href="../lab.env.example" target="_blank">lab.env 模板</a>
+          </div>
+        </div>
+      </article>
+    </div>
+  </div>
+
+  <!-- 2. 二次开发与平台扩展蓝图 -->
+  <div class="cat-section" data-section="dev">
+    <h2 class="cat-head purple">💻 协议栈二次开发与平台扩展蓝图 <span class="cat-sub">从修改 teamd C 代码到规划通用协议守护进程调试台</span></h2>
+    <div class="grid">
+      <article class="card" data-cat="dev" data-kw="teamd libteam teamd_runner_lacp.c 二次开发 编译 make install 自定义日志 lgpl 热接管">
+        <div>
+          <div class="card-top">
+            <h3 class="card-title"><a href="teamd-dev-guide.html"><code>teamd</code> / <code>libteam</code> 二次开发实战教程</a></h3>
+            <span class="tag tag-dev">手把手实操</span>
+          </div>
+          <p class="card-desc">厘清 <code>src/libteam</code> 内部四大模块归属与修改边界，完整走通 LACP 状态机 C 源码修改、秒级增量编译与故障倒换验证。</p>
+          <ul class="card-highlights">
+            <li><code>teamd_runner_lacp.c</code> 与 <code>libteam.so</code> / 内核 Netlink 契约及 LGPL 边界解析</li>
+            <li>Step 0 ~ Step 5 带一键复制按钮：埋点 <code>[MY-LACP]</code>、<code>/opt/libteam-dev</code> 隔离安装与验证</li>
+            <li>常见踩坑排查（CRLF 回车符、动态库路径、悬空旧进程核验）</li>
+          </ul>
+        </div>
+        <div class="card-foot">
+          <span class="path-code">docs/teamd-dev-guide.html</span>
+          <div class="links">
+            <a class="btn-link" href="teamd-dev-guide.html">打开教程 →</a>
+          </div>
+        </div>
+      </article>
+
+      <article class="card" data-cat="dev" data-kw="iproute2 ip bridge tc netem 二层 三层 隧道 srv6 mpls evpn qinq 守护进程 调试 gdb gdbserver coredump netlink 蓝图 roadmap">
+        <div>
+          <div class="card-top">
+            <h3 class="card-title"><a href="iproute2-protocols.html"><code>iproute2</code> 协议全景与守护进程调试扩展蓝图</a></h3>
+            <span class="tag tag-dev">架构与规划</span>
+          </div>
+          <p class="card-desc">系统梳理 Linux 内核数据面支持的 L2/L3/Overlay 协议矩阵，并规划通用协议守护进程白盒/黑盒联合调试子系统。</p>
+          <ul class="card-highlights">
+            <li>L2 (VLAN/QinQ/Bridge/MACsec)、L3 (ECMP/PBR/VRF)、隧道 (VXLAN/GENEVE/SRv6/MPLS) 全景矩阵</li>
+            <li><code>tc netem</code> 链路损伤与“单纤黑洞静默丢包”压测 LACP 超时边界方案</li>
+            <li>守护进程调试四大子系统规划：进程全息看板、一键 <code>gdbserver</code> + CoreDump、三面时间轴、畸形帧注入</li>
+          </ul>
+        </div>
+        <div class="card-foot">
+          <span class="path-code">docs/iproute2-protocols.html</span>
+          <div class="links">
+            <a class="btn-link" href="iproute2-protocols.html">阅读全文</a>
+            <a class="alt-link" href="iproute2-protocols.html#sec-daemon-debug">直达调试规划</a>
+          </div>
+        </div>
+      </article>
+    </div>
+  </div>
+
+  <!-- 3. SONiC 架构与源码深度拆解 -->
+  <div class="cat-section" data-section="arch">
+    <h2 class="cat-head">🏗️ SONiC 架构与源码深度拆解 <span class="cat-sub">理解 SONiC PortChannel 从 CLI 到 Redis 再到 SAI 芯片的全链路设计</span></h2>
+    <div class="grid">
+      <article class="card" data-cat="arch" data-kw="src 代码结构 源码 全景 时序图 cli config_db appl_db sai syncd orchagent">
+        <div>
+          <div class="card-top">
+            <h3 class="card-title"><a href="src-overview.html"><code>src</code> 源码全景与控制面消息流</a></h3>
+            <span class="tag tag-arch">架构总览</span>
+          </div>
+          <p class="card-desc">拆解 <code>src/</code> 下五大仓库的分工边界、「谁连谁」拓扑图以及一条 PortChannel 配置下发到芯片的完整消息时序。</p>
+          <ul class="card-highlights">
+            <li><code>sonic-utilities</code> / <code>yang</code> / <code>sonic-swss</code> / <code>libteam</code> / <code>sonic-sairedis</code> 职责映射</li>
+            <li>完整时序图：CLI → CONFIG_DB → teammgrd → teamd → teamsyncd → PortsOrch → SAI → syncd</li>
+          </ul>
+        </div>
+        <div class="card-foot">
+          <span class="path-code">docs/src-overview.html</span>
+          <div class="links">
+            <a class="btn-link" href="src-overview.html">浏览网页</a>
+            <a class="alt-link" href="src-overview.md" target="_blank">Markdown</a>
+          </div>
+        </div>
+      </article>
+
+      <article class="card" data-cat="arch" data-kw="teamd 容器 docker-teamd teammgrd teamsyncd tlm_teamd teamdctl supervisord warmboot">
+        <div>
+          <div class="card-top">
+            <h3 class="card-title"><a href="teamd.html">SONiC <code>docker-teamd</code> 容器详解</a></h3>
+            <span class="tag tag-arch">核心容器</span>
+          </div>
+          <p class="card-desc">深入剖析 SONiC 的 <code>teamd</code> 容器内部结构：为什么 <code>teamsyncd</code> 部署在这里而不是 <code>swss</code> 容器。</p>
+          <ul class="card-highlights">
+            <li>容器内四常驻进程（<code>teammgrd</code> / <code>teamd × N</code> / <code>teamsyncd</code> / <code>tlm_teamd</code>）启动顺序与分工</li>
+            <li><code>addLag</code> JSON 拼接、<code>lacp_key=auto</code> 规则、成员入组前先 Down 约束与宿主机挂载通道</li>
+          </ul>
+        </div>
+        <div class="card-foot">
+          <span class="path-code">docs/teamd.html</span>
+          <div class="links">
+            <a class="btn-link" href="teamd.html">浏览网页</a>
+            <a class="alt-link" href="teamd.md" target="_blank">Markdown</a>
+          </div>
+        </div>
+      </article>
+
+      <article class="card" data-cat="arch" data-kw="容器 vs app 对比 区别 隔离 /var/run/teamd 命名空间">
+        <div>
+          <div class="card-top">
+            <h3 class="card-title"><a href="teamd-container-vs-app.html"><code>teamd</code> 放容器里跑 vs 当普通 App 跑</a></h3>
+            <span class="tag tag-arch">形态对比</span>
+          </div>
+          <p class="card-desc">对比同一个 <code>/usr/bin/teamd</code> 二进制在 SONiC 容器化环境（Lab B）与纯 Linux 进程环境（Lab A）中的运行边界差异。</p>
+          <ul class="card-highlights">
+            <li>网络命名空间共享（<code>--net=host</code>）、<code>/var/run/teamd</code> 私有套接字目录隔离机制</li>
+            <li>拉起方式、配置入口、状态上报出口与热重启持久化对比</li>
+          </ul>
+        </div>
+        <div class="card-foot">
+          <span class="path-code">docs/teamd-container-vs-app.html</span>
+          <div class="links">
+            <a class="btn-link" href="teamd-container-vs-app.html">浏览网页 →</a>
+          </div>
+        </div>
+      </article>
+
+      <article class="card" data-cat="arch" data-kw="swss sonic-swss orchagent portsorch mgrd syncd redis database 容器">
+        <div>
+          <div class="card-top">
+            <h3 class="card-title"><a href="swss.html">SONiC SWSS 架构详解</a></h3>
+            <span class="tag tag-arch">核心服务</span>
+          </div>
+          <p class="card-desc">厘清 SONiC 核心容器群与 <code>sonic-swss</code> 仓库定位——它不是单一动态库，而是一整套围绕 Redis 状态库协同的守护进程群。</p>
+          <ul class="card-highlights">
+            <li>SONiC 典型核心容器清单（database / swss / teamd / syncd / bgp / pmon / telemetry）</li>
+            <li>各 <code>*mgrd</code>、<code>*syncd</code> 与核心引擎 <code>orchagent</code>（<code>PortsOrch</code>）的数据流向</li>
+          </ul>
+        </div>
+        <div class="card-foot">
+          <span class="path-code">docs/swss.html</span>
+          <div class="links">
+            <a class="btn-link" href="swss.html">浏览网页</a>
+            <a class="alt-link" href="swss.md" target="_blank">Markdown</a>
+          </div>
+        </div>
+      </article>
+    </div>
+  </div>
+
+  <!-- 4. 项目看板、实验手册与汇报讲稿 -->
+  <div class="cat-section" data-section="lab">
+    <h2 class="cat-head amber">📖 实验手册、进度看板与演示讲稿 <span class="cat-sub">项目里程碑追踪、命令行分步手册与技术汇报 PPT</span></h2>
+    <div class="grid">
+      <article class="card" data-cat="lab" data-kw="需求 计划 进展 状态板 开发日志 变更记录 option 1 option 2 license">
+        <div>
+          <div class="card-top">
+            <h3 class="card-title"><a href="project-status.html">LAG/LACP 需求、计划与进展看板</a></h3>
+            <span class="tag tag-doc">项目状态板</span>
+          </div>
+          <p class="card-desc">对齐 11 月 18 日需求讨论基线，持续追踪协议学习、SONiC 架构拆解、自研路线评估及历次开发日志。</p>
+          <ul class="card-highlights">
+            <li>六态进度矩阵（学习实验 / 架构代码与 License / 自研目标拆解）</li>
+            <li>按日期记录的完整开发演进 Changelog</li>
+          </ul>
+        </div>
+        <div class="card-foot">
+          <span class="path-code">docs/project-status.html</span>
+          <div class="links">
+            <a class="btn-link" href="project-status.html">打开看板</a>
+            <a class="alt-link" href="project-status.md" target="_blank">Markdown</a>
+          </div>
+        </div>
+      </article>
+
+      <article class="card" data-cat="lab" data-kw="实验手册 lag-lab lab a lab b docker-sonic-vs 命令行 手册 xml">
+        <div>
+          <div class="card-top">
+            <h3 class="card-title"><a href="lag-lab.xml">SONiC LAG / LACP 命令行实验手册</a></h3>
+            <span class="tag tag-doc">分步手册</span>
+          </div>
+          <p class="card-desc">严格区分 Windows PowerShell 与 WSL root 执行环境的纯命令行实操手册，涵盖 Lab A 与 Lab B 全过程。</p>
+          <ul class="card-highlights">
+            <li>Lab A：本机双 <code>netns</code> 对打 <code>teamd</code>、<code>teamdctl</code> 看状态与多流哈希计数</li>
+            <li>Lab B：<code>docker-sonic-vs</code> 镜像拉取加载与全链路验证步骤</li>
+          </ul>
+        </div>
+        <div class="card-foot">
+          <span class="path-code">docs/lag-lab.xml · lag-lab.md</span>
+          <div class="links">
+            <a class="btn-link" href="lag-lab.xml">排版视图 (XML)</a>
+            <a class="alt-link" href="lag-lab.md" target="_blank">Markdown 原文</a>
+          </div>
+        </div>
+      </article>
+
+      <article class="card" data-cat="lab" data-kw="ppt pptx 讲稿 汇报 演示 幻灯片 build-lag-ppt">
+        <div>
+          <div class="card-top">
+            <h3 class="card-title"><a href="lag-lacp.pptx">SONiC LAG / LACP 架构与实验演示讲稿</a></h3>
+            <span class="tag tag-doc">PPTX 讲稿</span>
+          </div>
+          <p class="card-desc">用于团队技术分享与方案讨论的 PowerPoint 演示文稿（可通过 <code>python scripts/build-lag-ppt.py</code> 自动重新生成）。</p>
+          <ul class="card-highlights">
+            <li>涵盖 LAG/LACP 协议基础、DC 典型场景、SONiC 控制面架构及两套本地实验方案</li>
+          </ul>
+        </div>
+        <div class="card-foot">
+          <span class="path-code">docs/lag-lacp.pptx</span>
+          <div class="links">
+            <a class="btn-link" href="lag-lacp.pptx">下载 PPTX</a>
+          </div>
+        </div>
+      </article>
+    </div>
+  </div>
+
+  <footer>
+    SONiC LAG/LACP 协议栈研究与通用网络实验平台 · 支持 Windows WSL2 与原生 Linux · 统一配置文件 <code>lab.env</code>
+  </footer>
+</main>
+
+<script>
+(function() {
+  // 1. 兼容 http:// 与本地 file:// 双模式打开工作台链接并探测在线状态
+  const isHttp = location.protocol.startsWith('http');
+  const wbUrl = isHttp ? '/' : 'http://127.0.0.1:8765/';
+  document.querySelectorAll('.workbench-link, #workbenchHeroBtn').forEach(el => {
+    el.setAttribute('href', wbUrl);
+  });
+
+  const dot = document.getElementById('liveDot');
+  const txt = document.getElementById('liveStatusText');
+  if (isHttp) {
+    fetch('/api/discover')
+      .then(r => r.json())
+      .then(d => {
+        if (d && d.ok) {
+          dot.classList.remove('offline');
+          const plat = d.is_wsl ? 'Windows WSL2' : 'Native Linux';
+          const nsCnt = (d.scopes || []).filter(s => s.type === 'netns').length;
+          const dkCnt = (d.scopes || []).filter(s => s.type === 'docker').length;
+          txt.textContent = `实验台服务在线 [${plat}] · 当前使用 ${d.active_teamd || 'teamd'} · 活动节点: ${nsCnt} 个 netns / ${dkCnt} 个容器`;
+        }
+      })
+      .catch(() => {
+        txt.textContent = '实验台后台未响应，请执行 sudo python3 scripts/wsl-syslog-web.py 启动';
+      });
+  } else {
+    txt.textContent = '当前为本地文件浏览模式 (file://) · 若已启动实验台服务，建议访问 http://127.0.0.1:8765/docs/';
+  }
+
+  // 2. 分类筛选与关键词实时搜索
+  let activeCat = 'all';
+  const pills = document.querySelectorAll('#catPills .pill');
+  const searchInput = document.getElementById('searchInput');
+  const cards = document.querySelectorAll('.card');
+  const sections = document.querySelectorAll('.cat-section');
+
+  function applyFilter() {
+    const q = (searchInput.value || '').trim().toLowerCase();
+    cards.forEach(card => {
+      const c = card.getAttribute('data-cat');
+      const hay = (card.innerText + ' ' + (card.getAttribute('data-kw') || '')).toLowerCase();
+      const matchCat = (activeCat === 'all' || c === activeCat);
+      const matchKw = (!q || hay.includes(q));
+      card.classList.toggle('hidden', !(matchCat && matchKw));
+    });
+    sections.forEach(sec => {
+      const visibleCnt = sec.querySelectorAll('.card:not(.hidden)').length;
+      sec.classList.toggle('hidden', visibleCnt === 0);
+    });
+  }
+
+  pills.forEach(btn => {
+    btn.addEventListener('click', () => {
+      pills.forEach(p => p.classList.remove('active'));
+      btn.classList.add('active');
+      activeCat = btn.getAttribute('data-cat');
+      applyFilter();
+    });
+  });
+
+  searchInput.addEventListener('input', applyFilter);
+})();
+</script>
+</body>
+</html>

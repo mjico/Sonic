@@ -1,0 +1,546 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Linux iproute2 (ip/bridge/tc) 支持的二层、三层与隧道协议全景 — 实验平台扩展蓝图</title>
+  <style>
+    body { margin: 0; background: #f4f7fb; color: #1c2834; font-family: "Microsoft YaHei", "Segoe UI", sans-serif; line-height: 1.6; }
+    main { max-width: 1140px; margin: 0 auto; padding: 28px 20px 72px; }
+    header { background: linear-gradient(135deg, #0b2545 0%, #134074 100%); color: #fff; padding: 30px 34px; border-radius: 12px; box-shadow: 0 4px 14px rgba(11,37,69,.12); }
+    header h1 { margin: 0 0 10px; font-size: 25px; }
+    header p { margin: 0; color: #d6e2f0; font-size: 14.5px; }
+    .badge-row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+    .badge { background: rgba(255,255,255,.14); color: #7ee0c6; font-size: 12.5px; padding: 3px 10px; border-radius: 999px; font-family: Consolas, monospace; }
+
+    section { background: #fff; margin: 18px 0; padding: 20px 24px 24px; border-radius: 10px; box-shadow: 0 1px 3px rgba(11,37,69,.06); }
+    h2 { margin: 0 0 14px; font-size: 20px; color: #0b2545; border-left: 4px solid #1f6feb; padding-left: 10px; }
+    h3 { font-size: 16px; color: #0e7c66; margin: 20px 0 8px; }
+    p { margin: 8px 0; }
+    table { width: 100%; border-collapse: collapse; font-size: 13.8px; margin: 10px 0; }
+    th, td { text-align: left; vertical-align: top; padding: 9px 10px; border-bottom: 1px solid #e4e9f0; }
+    th { color: #475569; font-weight: 600; background: #f8fafc; white-space: nowrap; }
+
+    code, pre { font-family: Consolas, "Courier New", monospace; }
+    code { color: #1f6feb; background: #eef4ff; padding: 1px 5px; border-radius: 4px; font-size: 12.5px; }
+    pre code { color: inherit; background: none; padding: 0; }
+    .code-wrap { position: relative; margin: 10px 0 14px; }
+    pre { margin: 0; background: #0b2545; color: #e8f1fe; padding: 14px 16px; border-radius: 8px; overflow-x: auto; font-size: 12.8px; line-height: 1.5; }
+    .copy-btn {
+      position: absolute; top: 8px; right: 8px;
+      background: rgba(255,255,255,.14); color: #d6e2f0; border: 1px solid rgba(255,255,255,.22);
+      border-radius: 6px; padding: 3px 10px; font-size: 12px; cursor: pointer;
+    }
+    .copy-btn:hover { background: rgba(255,255,255,.26); color: #fff; }
+    .copy-btn.copied { background: #0e7c66; color: #fff; border-color: #0e7c66; }
+
+    .note { background: #e8f1fe; color: #164e9e; padding: 11px 14px; border-radius: 8px; font-size: 14px; }
+    .warn { background: #fff6e6; color: #9a5204; padding: 11px 14px; border-radius: 8px; font-size: 14px; }
+    .ok { background: #e7f6f2; color: #0b6b57; padding: 11px 14px; border-radius: 8px; font-size: 14px; }
+
+    .st { display: inline-block; font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 999px; white-space: nowrap; }
+    .st-ready { background: #e7f6f2; color: #0e7c66; }
+    .st-part { background: #e8f1fe; color: #1f6feb; }
+    .st-ext { background: #fff6e6; color: #b45309; }
+    .st-daemon { background: #f3e8fe; color: #6d28d9; }
+
+    .fig { margin: 14px 0 8px; overflow-x: auto; background: #f8fafc; border: 1px solid #e4e9f0; border-radius: 10px; padding: 14px 10px; }
+    .fig svg { display: block; margin: 0 auto; max-width: 100%; height: auto; }
+    figcaption { display: block; font-size: 13px; color: #5c6b7a; margin: 6px 0 4px; text-align: center; }
+
+    .toc { display: flex; flex-wrap: wrap; gap: 8px 16px; font-size: 13.5px; margin-top: 8px; }
+    .toc a { text-decoration: none; font-weight: 600; }
+    .toc a:hover { text-decoration: underline; }
+    a { color: #1f6feb; }
+    ul { margin: 8px 0; padding-left: 22px; }
+    li { margin: 4px 0; }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Linux <code>iproute2</code> 协议全景与守护进程调试平台扩展蓝图</h1>
+    <p>梳理 <code>ip</code> / <code>bridge</code> / <code>tc</code> 内核数据面能力、用户态协议守护进程调试架构（生命周期 / GDB 源码断点 / Netlink 透视 / 畸形帧注入）与三阶段演进规划。</p>
+    <div class="badge-row">
+      <span class="badge">数据面配置: ip / bridge / tc</span>
+      <span class="badge">控制面协同: teamd / FRR / lldpd / 自研栈</span>
+      <span class="badge">守护进程调试: gdbserver / Netlink Monitor / CoreDump / PDU 注入</span>
+    </div>
+  </header>
+
+  <section>
+    <p class="note">
+      <a href="index.html"><strong>🏠 总导航主页</strong></a>　|　<a href="/" target="_blank"><strong>返回网络实验工作台 (8765)</strong></a>　|　<a href="teamd-dev-guide.html">teamd 二次开发实战教程</a>　|　<a href="teamd.html">teamd 容器详解</a>　|　<a href="swss.html">SWSS 详解</a>　|　<a href="src-overview.html">src 代码结构</a>　|　<a href="project-status.html">需求与进展</a>
+    </p>
+    <div class="toc">
+      <span>章节导航：</span>
+      <a href="#sec-boundary">1. 数据面 vs 控制面边界</a>
+      <a href="#sec-l2">2. 二层 (L2) 协议矩阵</a>
+      <a href="#sec-l3">3. 三层 (L3) 协议矩阵</a>
+      <a href="#sec-tunnel">4. 隧道与 Overlay 协议</a>
+      <a href="#sec-tc">5. tc netem 链路损伤</a>
+      <a href="#sec-daemon-debug">6. 协议守护进程调试规划 ★</a>
+      <a href="#sec-roadmap">7. 双主线总体演进路线图</a>
+    </div>
+  </section>
+
+  <!-- 1. 核心架构边界 -->
+  <section id="sec-boundary">
+    <h2>1. 核心设计边界：<code>ip</code> 命令管什么、不管什么？</h2>
+    <p>这里的 <code>ip</code> 指 Linux 标准网络工具集 <strong><code>iproute2</code></strong>（包含 <code>ip</code>、<code>bridge</code>、<code>tc</code>、<code>ss</code> 等命令）。在规划实验平台扩展时，最关键的一条架构分界线是：</p>
+    <p class="ok">
+      <strong>黄金法则</strong>：<code>ip</code> / <code>bridge</code> 直接操控 <strong>Linux 内核数据面（Data Plane）</strong>——负责创建虚拟网络设备、报文头封装/解封装、维护转发表（FDB / ARP / FIB 路由表 / VRF）。而需要持续向对端发送握手报文的<strong>动态控制面协议（Control Plane）</strong>则由独立的用户态守护进程完成，算好状态后再通过 Netlink 写回内核数据面。
+    </p>
+
+    <div class="fig">
+      <svg viewBox="0 0 1020 270" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto">
+            <path d="M0 0 L10 5 L0 10 z" fill="#1f6feb"/>
+          </marker>
+          <marker id="ar2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto">
+            <path d="M0 0 L10 5 L0 10 z" fill="#6d28d9"/>
+          </marker>
+        </defs>
+        <!-- 左：iproute2 CLI -->
+        <rect x="24" y="20" width="440" height="106" rx="10" fill="#e8f1fe" stroke="#1f6feb" stroke-width="1.5"/>
+        <text x="244" y="46" text-anchor="middle" font-size="14.5" font-weight="700" fill="#0b2545" font-family="Microsoft YaHei">静态/数据面直接配置工具（iproute2）</text>
+        <text x="244" y="72" text-anchor="middle" font-size="12.5" fill="#1e3a8a" font-family="Consolas">ip link / ip addr / ip route / ip rule / ip neigh</text>
+        <text x="244" y="94" text-anchor="middle" font-size="12.5" fill="#1e3a8a" font-family="Consolas">bridge vlan / bridge fdb / ip -f mpls / tc qdisc</text>
+        <text x="244" y="114" text-anchor="middle" font-size="11.5" fill="#475569" font-family="Microsoft YaHei">实验台后端 (net_topo_builder.py) 直接调用下发</text>
+
+        <!-- 右：用户态控制面进程 -->
+        <rect x="546" y="20" width="450" height="106" rx="10" fill="#f3e8fe" stroke="#7c3aed" stroke-width="1.5"/>
+        <text x="771" y="46" text-anchor="middle" font-size="14.5" font-weight="700" fill="#4c1d95" font-family="Microsoft YaHei">动态协议控制面守护进程（User-Space Daemons）</text>
+        <text x="771" y="72" text-anchor="middle" font-size="12.5" fill="#5b21b6" font-family="Consolas">L2: teamd (LACP) · lldpd (LLDP) · mstpd (STP/RSTP)</text>
+        <text x="771" y="94" text-anchor="middle" font-size="12.5" fill="#5b21b6" font-family="Consolas">L3: FRR zebra/ospfd/bgpd/bfdd/vrrpd (OSPF/BGP/EVPN/BFD)</text>
+        <text x="771" y="114" text-anchor="middle" font-size="11.5" fill="#475569" font-family="Microsoft YaHei">收发协议报文协商状态 → 将聚合结果/路由表注入内核</text>
+
+        <!-- 箭头 -->
+        <line x1="244" y1="126" x2="244" y2="168" stroke="#1f6feb" stroke-width="2" marker-end="url(#ar)"/>
+        <text x="256" y="152" font-size="11.5" fill="#1f6feb" font-family="Consolas">RTNETLINK 直接建口/写表</text>
+
+        <line x1="771" y1="126" x2="771" y2="168" stroke="#6d28d9" stroke-width="2" marker-end="url(#ar2)"/>
+        <text x="580" y="152" font-size="11.5" fill="#6d28d9" font-family="Consolas">AF_PACKET 收发控制帧 + Netlink 下发转发表</text>
+
+        <!-- 下：Linux 内核网络数据面 -->
+        <rect x="24" y="172" width="972" height="80" rx="10" fill="#0b2545"/>
+        <text x="510" y="202" text-anchor="middle" font-size="14.5" font-weight="700" fill="#ffffff" font-family="Microsoft YaHei">Linux 内核网络协议栈数据面（每个 ip netns 拥有完全独立的二层/三层表项副本）</text>
+        <text x="510" y="228" text-anchor="middle" font-size="12.5" fill="#7ee0c6" font-family="Consolas">L2: veth · VLAN(802.1Q/1ad) · Bridge(FDB) · Team/Bond · ARP/NDP   |   L3/Overlay: FIB · ECMP · PBR · VRF · VXLAN · GRE · MPLS · SRv6</text>
+      </svg>
+      <figcaption>图 1：<code>iproute2</code> 内核数据面配置与用户态动态控制面守护进程的协作架构</figcaption>
+    </div>
+
+    <p>图例说明（对应下表「当前实验台状态」列）：
+      <span class="st st-ready">已集成 UI</span> 实验台已支持可视化配置与监控　
+      <span class="st st-part">部分支持</span> 基础能力已通，高阶子特性待扩展　
+      <span class="st st-ext">待扩展 (纯内核)</span> 内核自带，只需加前后端表单即可支持　
+      <span class="st st-daemon">需协同守护进程</span> 需配合外部用户态协议进程
+    </p>
+  </section>
+
+  <!-- 2. 二层协议 -->
+  <section id="sec-l2">
+    <h2>2. 二层（L2）协议与转发机制全景</h2>
+    <table>
+      <tr>
+        <th>协议 / 机制</th>
+        <th>核心命令（<code>ip</code> / <code>bridge</code>）</th>
+        <th>实验台状态</th>
+        <th>功能说明与平台扩展切入点</th>
+      </tr>
+      <tr>
+        <td><strong>Ethernet / veth 虚拟连线</strong></td>
+        <td><code>ip link add A type veth peer name B</code><br><code>ip link set dev A mtu 9100 address ...</code></td>
+        <td><span class="st st-ready">已集成 UI</span></td>
+        <td>模拟点对点网线/光纤、自定义 MAC、Jumbo Frame MTU、载波一键 Down/Up、混杂模式 (<code>promisc on</code>)。</td>
+      </tr>
+      <tr>
+        <td><strong>IEEE 802.1Q VLAN 子接口</strong></td>
+        <td><code>ip link add link eth0 name eth0.10 type vlan id 10</code></td>
+        <td><span class="st st-ready">已集成 UI</span></td>
+        <td>路由器单臂路由（Router-on-a-Stick）或三层交换机子接口终结 VLAN Tag。</td>
+      </tr>
+      <tr>
+        <td><strong>IEEE 802.1ad QinQ（双层 VLAN）</strong></td>
+        <td><code>ip link add link eth0 name eth0.100 type vlan proto 802.1ad id 100</code></td>
+        <td><span class="st st-ext">待扩展 (纯内核)</span></td>
+        <td>运营商专线 / 多租户二层透传场景（外层 S-Tag <code>0x88a8</code> + 内层 C-Tag <code>0x8100</code>），内核原生支持，扩展只需加 <code>proto 802.1ad</code> 选项。</td>
+      </tr>
+      <tr>
+        <td><strong>VLAN-aware Linux 网桥 &amp; FDB</strong></td>
+        <td><code>ip link add br0 type bridge vlan_filtering 1</code><br><code>bridge vlan add vid 10 dev p1 pvid untagged</code><br><code>bridge fdb show br br0</code></td>
+        <td><span class="st st-ready">已集成 UI</span></td>
+        <td>完整模拟二层交换机芯片行为：Access / Trunk / Native VLAN(PVID)、动态 MAC 地址学习、静态 FDB 表项、IGMP Snooping 组播侦听。</td>
+      </tr>
+      <tr>
+        <td><strong>链路聚合数据面（Team / Bond）</strong></td>
+        <td><code>ip link add po1 type team</code><br><code>ip link add bond0 type bond mode 802.3ad</code></td>
+        <td><span class="st st-ready">已集成 UI</span></td>
+        <td><code>team</code> 为 SONiC 标准方案（内核转发 + 用户态 <code>teamd</code> 跑 LACP 协议栈，支持自定义 BPF 哈希）；<code>bond</code> 为传统纯内核聚合驱动。</td>
+      </tr>
+      <tr>
+        <td><strong>ARP（IPv4）与 NDP（IPv6 邻居发现）</strong></td>
+        <td><code>ip -4 neigh show / replace / flush</code><br><code>ip -6 neigh show</code></td>
+        <td><span class="st st-part">部分支持</span></td>
+        <td>IPv4 ARP 查询/静态绑定/清空已集成 UI；后续扩展 IPv6 时可直接复用 <code>ip -6 neigh</code> 管理 ICMPv6 NS/NA 邻居缓存。</td>
+      </tr>
+      <tr>
+        <td><strong>MACVLAN / IPVLAN</strong></td>
+        <td><code>ip link add mv0 link eth0 type macvlan mode bridge</code><br><code>ip link add iv0 link eth0 type ipvlan mode l2</code></td>
+        <td><span class="st st-ext">待扩展 (纯内核)</span></td>
+        <td>在一张物理/虚拟口上派生多个独立 MAC 接口（比如模拟单链路挂多台虚拟终端或 VRRP 虚拟 MAC 口）。</td>
+      </tr>
+      <tr>
+        <td><strong>MACsec（IEEE 802.1AE）</strong></td>
+        <td><code>ip link add link eth0 macsec0 type macsec encrypt on</code><br><code>ip macsec add ...</code></td>
+        <td><span class="st st-ext">待扩展 (纯内核)</span></td>
+        <td>数据中心框间/DCI 光纤二层线速加密认证实验（需内核 <code>macsec</code> 模块）。</td>
+      </tr>
+      <tr>
+        <td><strong>二层动态控制协议<br>（LLDP / STP / M-LAG）</strong></td>
+        <td><code>ip</code> 不直接跑握手，由外部守护进程控制内核端口状态（如 <code>bridge link set state</code>）</td>
+        <td><span class="st st-daemon">需协同守护进程</span></td>
+        <td>• <strong>LLDP (802.1AB)</strong>：装 <code>lldpd</code> 即可自动发现拓扑邻居（抓包模块已支持 LLDP 识别）<br>• <strong>STP/RSTP/MSTP</strong>：防二层环路阻塞端口（内核自带 STP 或配合 <code>mstpd</code>）<br>• <strong>M-LAG</strong>：跨设备双活聚合，后续自研协议栈高价值扩展方向。</td>
+      </tr>
+    </table>
+  </section>
+
+  <!-- 3. 三层协议 -->
+  <section id="sec-l3">
+    <h2>3. 三层（L3）协议与路由机制全景</h2>
+    <table>
+      <tr>
+        <th>协议 / 机制</th>
+        <th>核心命令（<code>ip</code> + <code>sysctl</code>）</th>
+        <th>实验台状态</th>
+        <th>功能说明与平台扩展切入点</th>
+      </tr>
+      <tr>
+        <td><strong>IPv4 / IPv6 地址栈</strong></td>
+        <td><code>ip -4 addr add 10.0.0.1/24 dev eth0</code><br><code>ip -6 addr add 2001:db8::1/64 dev eth0</code></td>
+        <td><span class="st st-part">部分支持</span></td>
+        <td>当前 UI 已完整支持 IPv4 增删改查与依赖校验；后续开启 IPv6 双栈（含 Link-Local <code>fe80::</code> 自动建邻）是承载 SRv6 / BGP Unnumbered 的基础。</td>
+      </tr>
+      <tr>
+        <td><strong>单播路由 &amp; ECMP 等价多路径</strong></td>
+        <td><code>ip route replace 192.168.10.0/24 \</code><br><code>  nexthop via 10.0.1.2 weight 1 \</code><br><code>  nexthop via 10.0.2.2 weight 1</code></td>
+        <td><span class="st st-ready">已集成 UI</span></td>
+        <td>支持静态路由、默认路由、加权 ECMP 多下一跳哈希分担（配合 <code>net.ipv4.fib_multipath_hash_policy=1</code> 实现 L4 五元组分流）及黑洞路由 (<code>blackhole</code>)。</td>
+      </tr>
+      <tr>
+        <td><strong>策略路由（PBR）与多路由表</strong></td>
+        <td><code>ip rule add from 10.10.0.0/24 lookup 100 prio 500</code><br><code>ip route add default via 10.0.9.1 table 100</code></td>
+        <td><span class="st st-ready">已集成 UI</span></td>
+        <td>突破传统“仅按目的 IP 选路”的限制，支持按源网段、入接口 (<code>iif</code>)、TOS/DSCP、fwmark 选不同路由表转发。</td>
+      </tr>
+      <tr>
+        <td><strong>VRF（虚拟路由转发实例）</strong></td>
+        <td><code>ip link add vrf-red type vrf table 101</code><br><code>ip link set dev eth1 master vrf-red</code></td>
+        <td><span class="st st-ready">已集成 UI</span></td>
+        <td>SONiC 三层多租户核心能力：在同一节点内隔离多张完全独立的路由表（甚至允许不同租户使用重叠的 <code>10.0.0.0/24</code> 地址段）。</td>
+      </tr>
+      <tr>
+        <td><strong>三层组播转发（MFC）</strong></td>
+        <td><code>ip maddr show</code><br><code>ip mroute show</code></td>
+        <td><span class="st st-daemon">需协同守护进程</span></td>
+        <td>内核维护组播转发表 <code>(S, G)</code>，控制面需配合 FRR 的 <code>pimd</code> / <code>igmp</code> 守护进程构建组播树。</td>
+      </tr>
+      <tr>
+        <td><strong>动态路由与高可用控制面<br>（OSPF / BGP / BFD / VRRP）</strong></td>
+        <td>FRR <code>zebra</code> 通过 Netlink 自动把学到的 <code>proto ospf</code> / <code>proto bgp</code> 路由写入 <code>ip route</code></td>
+        <td><span class="st st-part">部分支持</span></td>
+        <td>• <strong>OSPFv2 &amp; BGP</strong>：已在实验台集成按 <code>netns</code> 隔离的 FRR 面板与抓包解码<br>• <strong>高价值待扩展</strong>：FRR 自带 <code>bfdd</code>（毫秒级双向转发检测联动 BGP/OSPF/静态路由倒换）与 <code>vrrpd</code>（首跳网关冗余）。</td>
+      </tr>
+    </table>
+  </section>
+
+  <!-- 4. 隧道与 2.5 层 -->
+  <section id="sec-tunnel">
+    <h2>4. 跨层隧道与 2.5 层 / Overlay 协议（云网与数据中心重点）</h2>
+    <p><code>ip link</code> 与 <code>ip route ... encap</code> 内置了极其丰富的隧道数据面，非常适合把当前实验台升级为 <strong>Cloud DC Spine-Leaf Overlay 仿真平台</strong>：</p>
+
+    <table>
+      <tr>
+        <th>类别</th>
+        <th>协议名称</th>
+        <th>核心命令示例</th>
+        <th>实验台状态与应用场景</th>
+      </tr>
+      <tr>
+        <td rowspan="3"><strong>L2 over L3<br>(二层跨三层扩展)</strong></td>
+        <td><strong>VXLAN (RFC 7348)</strong></td>
+        <td><code>ip link add vxlan100 type vxlan id 100 local 1.1.1.1 remote 2.2.2.2 dstport 4789</code></td>
+        <td><span class="st st-ready">已集成 UI</span> 点对点静态 VTEP 已支持，抓包模块支持内层以太网帧递归拆解。<br><span class="st st-daemon">待扩展</span> <code>nolearning</code> + FRR <strong>BGP EVPN</strong> 自动同步 MAC/IP（Type-2/Type-5 路由）与分布式对称 IRB 网关。</td>
+      </tr>
+      <tr>
+        <td><strong>GENEVE (RFC 8926)</strong></td>
+        <td><code>ip link add gnv0 type geneve id 100 remote 2.2.2.2 dstport 6081</code></td>
+        <td><span class="st st-ext">待扩展 (纯内核)</span> OVN / Cilium 等现代云原生网络首选的可变长 TLV Overlay 封装。</td>
+      </tr>
+      <tr>
+        <td><strong>EoGRE (GRETAP) / L2TPv3</strong></td>
+        <td><code>ip link add gt0 type gretap local 1.1.1.1 remote 2.2.2.2</code></td>
+        <td><span class="st st-ext">待扩展 (纯内核)</span> 跨公网/广域网透明桥接二层以太网帧与 VLAN Tag。</td>
+      </tr>
+      <tr>
+        <td rowspan="2"><strong>L3 over L3<br>(三层 IP 隧道)</strong></td>
+        <td><strong>GRE / IPIP / SIT</strong></td>
+        <td><code>ip tunnel add tun0 mode gre remote 2.2.2.2 local 1.1.1.1 ttl 64</code></td>
+        <td><span class="st st-ext">待扩展 (纯内核)</span> 经典三层点对点路由隧道，上面可直接跑 OSPF / BGP 邻居。</td>
+      </tr>
+      <tr>
+        <td><strong>WireGuard / IPsec XFRM</strong></td>
+        <td><code>ip link add wg0 type wireguard</code> / <code>ip xfrm state add ...</code></td>
+        <td><span class="st st-ext">待扩展</span> 现代内核级高性能加密隧道与安全联盟（SA/SP）数据面验证。</td>
+      </tr>
+      <tr>
+        <td rowspan="2"><strong>2.5 层标签<br>与源路由</strong></td>
+        <td><strong>MPLS 数据面</strong></td>
+        <td><code>ip route add 10.9.0.0/24 encap mpls 100/200 via 10.0.1.2</code><br><code>ip -f mpls route add 100 as 101 via inet 10.0.2.2</code></td>
+        <td><span class="st st-ext">待扩展 (纯内核)</span> 需加载 <code>mpls_router</code> / <code>mpls_iptunnel</code> 模块，可手动或配合 FRR <code>ldpd</code> 实验标签压入/交换/弹出与 L3VPN。</td>
+      </tr>
+      <tr>
+        <td><strong>SRv6（IPv6 分段路由）</strong></td>
+        <td><code>ip -6 route add fc00:2::1/128 encap seg6local action End.DT4 vrftable 100 dev vrf-red</code></td>
+        <td><span class="st st-ext">待扩展 (纯内核)</span> <strong>SONiC 智算/数据中心热门方向</strong>：无需 MPLS LDP，直接用 IPv6 扩展头携带 SID 路径列表实现流量工程（TE）与 L3VPN。</td>
+      </tr>
+    </table>
+  </section>
+
+  <!-- 5. tc netem -->
+  <section id="sec-tc">
+    <h2>5. 同门隐藏神器：<code>iproute2</code> 的 <code>tc netem</code> 链路损伤仿真</h2>
+    <p>既然你在做自研协议栈（如 LACP 超时边界、收敛时间测试），<code>iproute2</code> 包里自带的另一个命令 <strong><code>tc</code>（Traffic Control）</strong> 是协议压力测试的绝配——无需装任何额外软件，就能在任意 <code>veth</code> 口精准注入<strong>延迟、抖动、随机丢包、乱序、错包和带宽限速</strong>：</p>
+    <div class="code-wrap">
+      <button class="copy-btn" onclick="copyCode(this)">复制示例命令</button>
+<pre><code># 1. 在 sw 的成员口 sw-eth0 上模拟广域/拥塞链路：基础延迟 50ms ± 10ms 抖动，且随机丢弃 5% 的报文（含 LACPDU！）
+ip netns exec sw tc qdisc replace dev sw-eth0 root netem delay 50ms 10ms loss 5%
+
+# 2. 模拟单向 100% 丢包（也就是“黑洞静默故障 / 单通光纤”：物理口 carrier 依然是 UP，但收不到对端 LACPDU，专测 LACP 超时状态机！）
+ip netns exec peer tc qdisc replace dev peer-eth0 root netem loss 100%
+
+# 3. 查看当前损伤规则与丢包计数
+ip netns exec peer tc -s qdisc show dev peer-eth0
+
+# 4. 恢复正常无损链路
+ip netns exec peer tc qdisc del dev peer-eth0 root</code></pre>
+    </div>
+    <p class="warn">
+      <strong>为什么第 2 条对测自研 LACP 极其重要？</strong><br>
+      平时我们执行 <code>ip link set down</code> 测的是<strong>物理载波丢失（ethtool link_watch 立即感知，20ms 收敛）</strong>；而在真实机房里最凶险的故障是<strong>光模块单纤故障 / 中间传输静默黑洞（端口物理灯还是亮的 UP，但 LACPDU 收不到了）</strong>！用 <code>tc qdisc ... netem loss 100%</code> 就能在 WSL 里 100% 真实复现 LACP Fast Timeout（3 秒）与 Slow Timeout（90 秒）超时踢出全过程！
+    </p>
+  </section>
+
+  <!-- 6. 协议守护进程调试与全息透视规划 -->
+  <section id="sec-daemon-debug">
+    <h2>6. 核心扩展规划：协议守护进程调试与全息透视中心（Daemon Debugging Workbench）</h2>
+    <p>
+      无论是二次开发 <code>teamd</code>、调试 FRR（<code>zebra</code> / <code>ospfd</code> / <code>bgpd</code> / <code>bfdd</code>）、研究 SONiC 组件（<code>teammgrd</code> / <code>teamsyncd</code> / <code>orchagent</code>），还是未来从零编写<strong>自研 C/C++/Rust 协议栈守护进程</strong>，在多命名空间（<code>netns</code>）与容器并发运行时，传统的纯命令行排障存在四大痛点：<strong>① 分不清哪个节点跑的是新/旧二进制；② 跨 netns 挂载 GDB 断点繁琐；③ 报文、状态机与内核 Netlink 下发脱节；④ 缺少畸形协议帧边界注入手段</strong>。
+    </p>
+    <p class="ok">
+      <strong>核心定位升级</strong>：将实验平台从“网络拓扑与流量编排器”升级为<strong>“网络协议守护进程可视化 IDE 伴侣与黑盒/白盒联合调试台”</strong>。整体规划为以下四大子系统：
+    </p>
+
+    <div class="fig">
+      <svg viewBox="0 0 1040 355" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <marker id="da" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+            <path d="M0 0 L10 5 L0 10 z" fill="#1f6feb"/>
+          </marker>
+          <marker id="db" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+            <path d="M0 0 L10 5 L0 10 z" fill="#0e7c66"/>
+          </marker>
+          <marker id="dc" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+            <path d="M0 0 L10 5 L0 10 z" fill="#b45309"/>
+          </marker>
+        </defs>
+
+        <!-- 顶层：四大调试面板 -->
+        <rect x="20" y="14" width="240" height="92" rx="9" fill="#e8f1fe" stroke="#1f6feb" stroke-width="1.5"/>
+        <text x="140" y="38" text-anchor="middle" font-size="13.5" font-weight="700" fill="#0b2545" font-family="Microsoft YaHei">A. 进程全息看板 &amp; 版本热切换</text>
+        <text x="140" y="58" text-anchor="middle" font-size="11.5" fill="#1e3a8a" font-family="Consolas">/proc/&lt;pid&gt;/exe · maps · fd</text>
+        <text x="140" y="76" text-anchor="middle" font-size="11.5" fill="#475569" font-family="Microsoft YaHei">基线版 vs 自研版切换 · 热接管(-N/-o)</text>
+        <text x="140" y="94" text-anchor="middle" font-size="11" fill="#164e9e" font-family="Microsoft YaHei">杜绝 (deleted) 悬空旧进程</text>
+
+        <rect x="274" y="14" width="245" height="92" rx="9" fill="#fde8e8" stroke="#d92d20" stroke-width="1.5"/>
+        <text x="396" y="38" text-anchor="middle" font-size="13.5" font-weight="700" fill="#7f1d1d" font-family="Microsoft YaHei">B. 源码级 GDB 挂载 &amp; 崩溃取证</text>
+        <text x="396" y="58" text-anchor="middle" font-size="11.5" fill="#991b1b" font-family="Consolas">gdbserver :port --attach &lt;pid&gt;</text>
+        <text x="396" y="76" text-anchor="middle" font-size="11.5" fill="#475569" font-family="Microsoft YaHei">一键生成 Cursor launch.json</text>
+        <text x="396" y="94" text-anchor="middle" font-size="11" fill="#991b1b" font-family="Microsoft YaHei">CoreDump 堆栈自动解析 + ASan</text>
+
+        <rect x="533" y="14" width="245" height="92" rx="9" fill="#e7f6f2" stroke="#0e7c66" stroke-width="1.5"/>
+        <text x="655" y="38" text-anchor="middle" font-size="13.5" font-weight="700" fill="#064e3b" font-family="Microsoft YaHei">C. 状态机快照 Diff &amp; 控制终端</text>
+        <text x="655" y="58" text-anchor="middle" font-size="11.5" fill="#065f46" font-family="Consolas">teamdctl / vtysh / lldpcli / redis</text>
+        <text x="655" y="76" text-anchor="middle" font-size="11.5" fill="#475569" font-family="Microsoft YaHei">动作前后 JSON 状态树自动 Diff</text>
+        <text x="655" y="94" text-anchor="middle" font-size="11" fill="#0b6b57" font-family="Microsoft YaHei">运行时动态调 Debug 日志级别</text>
+
+        <rect x="792" y="14" width="228" height="92" rx="9" fill="#fff6e6" stroke="#d97706" stroke-width="1.5"/>
+        <text x="906" y="38" text-anchor="middle" font-size="13.5" font-weight="700" fill="#78350f" font-family="Microsoft YaHei">D. 畸形 PDU 注入 &amp; 混沌测试</text>
+        <text x="906" y="58" text-anchor="middle" font-size="11.5" fill="#92400e" font-family="Consolas">AF_PACKET 自定义帧发生器</text>
+        <text x="906" y="76" text-anchor="middle" font-size="11.5" fill="#475569" font-family="Microsoft YaHei">篡改 LACP 状态位 / Key 冲突</text>
+        <text x="906" y="94" text-anchor="middle" font-size="11" fill="#9a5204" font-family="Microsoft YaHei">配合 tc netem 测超时边界</text>
+
+        <!-- 中间核心：被测守护进程 -->
+        <rect x="290" y="146" width="460" height="84" rx="12" fill="#0b2545"/>
+        <text x="520" y="174" text-anchor="middle" font-size="14.5" font-weight="700" fill="#ffffff" font-family="Microsoft YaHei">被调试的协议守护进程（驻留于指定 netns 或 Docker 容器）</text>
+        <text x="520" y="196" text-anchor="middle" font-size="12" fill="#7ee0c6" font-family="Consolas">teamd · 自研 lacpd/mlagd · zebra/ospfd/bgpd/bfdd · teammgrd/teamsyncd</text>
+        <text x="520" y="215" text-anchor="middle" font-size="11.5" fill="#cbd5e1" font-family="Microsoft YaHei">标准对端进程（基准参照）  ◄══ 协议互通对比测试 ══►  自研/修改后进程（被测对象）</text>
+
+        <line x1="140" y1="106" x2="350" y2="146" stroke="#1f6feb" stroke-width="1.8" marker-end="url(#da)"/>
+        <line x1="396" y1="106" x2="460" y2="146" stroke="#1f6feb" stroke-width="1.8" marker-end="url(#da)"/>
+        <line x1="655" y1="106" x2="585" y2="146" stroke="#0e7c66" stroke-width="1.8" marker-end="url(#db)"/>
+        <line x1="906" y1="106" x2="690" y2="146" stroke="#b45309" stroke-width="1.8" marker-end="url(#dc)"/>
+
+        <!-- 底部：三面统一时间轴透视 -->
+        <rect x="20" y="264" width="1000" height="76" rx="10" fill="#f8fafc" stroke="#64748b" stroke-dasharray="5,3"/>
+        <text x="520" y="287" text-anchor="middle" font-size="13.5" font-weight="700" fill="#0b2545" font-family="Microsoft YaHei">毫秒级因果对齐时间轴（Unified Tri-Plane Correlation Timeline）</text>
+        <text x="520" y="310" text-anchor="middle" font-size="12" fill="#1e293b" font-family="Consolas">① 报文面: tcpdump PDU 时间戳   ───►   ② 进程面: Syslog / 状态机迁移日志   ───►   ③ 内核/总线面: ip monitor Netlink 事件 &amp; Redis 写入</text>
+        <text x="520" y="329" text-anchor="middle" font-size="11.5" fill="#0e7c66" font-family="Microsoft YaHei">自动计算每一跳处理延迟：如 [收到对端异常 LACPDU] → +0.4ms [状态机切 Expired] → +0.8ms [Netlink 下发成员口 disabled]</text>
+
+        <line x1="520" y1="230" x2="520" y2="262" stroke="#0e7c66" stroke-width="2" marker-end="url(#db)"/>
+      </svg>
+      <figcaption>图 2：协议守护进程全息调试与三面因果透视架构图</figcaption>
+    </div>
+
+    <h3>6.1 子系统 A：多空间守护进程全息看板与 A/B 对打切换</h3>
+    <ul>
+      <li><strong>按节点精确归属扫描</strong>：后端读取 <code>/proc/&lt;pid&gt;/ns/net</code> 的 inode 编号，与各 <code>ip netns</code> 和容器空间自动匹配，列出每个节点内运行的所有协议守护进程（PID、启动参数、运行时长、CPU/RSS 内存曲线）。</li>
+      <li><strong>二进制与动态库防呆校验</strong>：直接解析 <code>/proc/&lt;pid&gt;/exe</code> 与 <code>/proc/&lt;pid&gt;/maps</code>：
+        <ul>
+          <li>高亮区分当前进程跑的是<strong>系统基线版</strong>（如 <code>/usr/bin/teamd</code>）还是<strong>私有开发版</strong>（如 <code>/opt/libteam-dev/bin/teamd</code>），并显示二进制最后编译时间；</li>
+          <li>若检测到重新编译后未重启进程导致的 <code>/opt/.../teamd (deleted)</code> 悬空状态，立即显示醒目黄色预警并提供<strong>「一键重启 / 热接管刷新」</strong>按钮。</li>
+        </ul>
+      </li>
+      <li><strong>A/B 互操作对照模式（极其适合自研协议栈！）</strong>：支持在一条链路两端分别指定不同实现——例如 <code>sw</code> 节点运行<strong>你自研/修改的协议守护进程</strong>，对端 <code>peer</code> 节点运行<strong>标准原生 <code>teamd</code> 或 <code>FRR</code></strong>，直接验证自研协议栈与业界标准实现的互操作兼容性。</li>
+      <li><strong>打开句柄透视（FD &amp; Socket Inspector）</strong>：查看该进程当前绑定的 Raw Socket（<code>AF_PACKET</code> 监听的协议号如 <code>0x8809</code>）、Netlink 套接字、Unix 控制套接字（<code>.sock</code> / <code>.vty</code>）及定时器 <code>timerfd</code>。</li>
+    </ul>
+
+    <h3>6.2 子系统 B：源码级断点调试（一键 <code>gdbserver</code> 联动 Cursor/VS Code）与崩溃取证</h3>
+    <ul>
+      <li><strong>一键挂载远程 GDB（运行态 Attach &amp; 冷启动挂起）</strong>：
+        <ul>
+          <li><strong>运行态挂载</strong>：在实验台选中 <code>sw / teamd (PID 426905)</code> 点击 <code>🐞 开启 GDB 调试</code>，后端自动执行 <code>ip netns exec sw gdbserver 127.0.0.1:2345 --attach 426905</code>；</li>
+          <li><strong>冷启动入口断点</strong>：支持勾选「以 GDB 挂起模式启动进程」，让守护进程停在 <code>main()</code> 第一行等待 IDE 连接，专门用来单步跟踪配置解析与初始化状态机；</li>
+          <li><strong>自动生成 IDE 配置</strong>：前端弹窗一键复制配好路径映射（<code>sourceFileMap</code> 自动把 WSL 编译路径 <code>/root/src/libteam</code> 映射回本地源码目录）的 <code>.vscode/launch.json</code>，在 Cursor 里按 <code>F5</code> 即可直接在 <code>teamd_runner_lacp.c</code> 打断点单步看变量！</li>
+        </ul>
+      </li>
+      <li><strong>CoreDump 自动捕获与网页调用栈回放</strong>：实验台拉起被测守护进程前自动设置 <code>ulimit -c unlimited</code> 并定向 core 文件目录；一旦自研代码出现空指针/越界触发 <code>SIGSEGV</code> / <code>SIGABRT</code> 退出，页面自动捕获异常退出码并后台调用 <code>gdb -batch -ex "thread apply all bt full"</code>，直接在页面展示崩溃所在 C 文件名、代码行号与当时各线程局部变量值。</li>
+      <li><strong>内存消毒编译档位（ASan / UBSan）</strong>：在 <code>build-teamd.sh</code> 及自研构建脚本中增加 <code>--debug-asan</code> 选项（注入 <code>-O0 -g3 -fsanitize=address,undefined -fno-omit-frame-pointer</code>），把隐蔽的内存泄漏和野指针直接暴露在调试面板日志中。</li>
+    </ul>
+
+    <h3>6.3 子系统 C：三面透视镜（报文面 × 状态面 × 内核 Netlink 面）与时间轴对齐</h3>
+    <table>
+      <tr>
+        <th>观测切面</th>
+        <th>底层采集机制</th>
+        <th>解决的守护进程核心排障问题</th>
+      </tr>
+      <tr>
+        <td><strong>1. 南向报文面<br>(Wire PDU)</strong></td>
+        <td><code>packet_capture.py</code>（已建成，支持 LACP / VLAN / OSPF / BGP / LLDP / VXLAN 解码）</td>
+        <td>守护进程到底发没发包？发出的比特位（如 Actor State <code>0x3d</code> vs <code>0x3f</code>）对不对？收到对端包没有？</td>
+      </tr>
+      <tr>
+        <td><strong>2. 内部状态与控制套接字面<br>(Daemon State &amp; IPC)</strong></td>
+        <td>统一封装 Unix Socket / CLI 探针：<br>• <code>teamdctl &lt;lag&gt; state dump</code><br>• <code>vtysh -N &lt;ns&gt; -c "show ... json"</code><br>• <code>lldpcli show neighbors -f json</code><br>• SONiC <code>redis-cli MONITOR</code></td>
+        <td>收到报文后，进程内部状态机跳变了吗？<strong>支持“故障动作前 vs 动作后”两次 JSON 状态树自动 Diff 对比高亮</strong>，一眼看出哪几个字段发生了变化；支持在网页一键动态开关守护进程的 Debug 详细日志。</td>
+      </tr>
+      <tr>
+        <td><strong>3. 南向内核/总线交互面<br>(Netlink &amp; Syscall Tap)</strong></td>
+        <td>• <code>ip -ts monitor link addr route neigh</code> 实时监听内核 RTNETLINK 广播<br>• 按需对单进程挂载 <code>strace -tt -p &lt;pid&gt; -e trace=network,ioctl</code></td>
+        <td>协议状态机明明算完了，为什么数据面还不通？直接看守护进程有没有发 Netlink 消息把端口置为 <code>enabled</code>、有没有调 <code>SIOCADDMULTI</code> 注册组播 MAC（<code>01:80:c2:00:00:02</code>）、有没有把路由写进内核 FIB！</td>
+      </tr>
+    </table>
+    <p class="note">
+      <strong>统一毫秒级时间轴（Unified Correlation View）</strong>：将上述三股事件流按精确微秒/毫秒时间戳归并到同一张流水中。比如拔纤或注入超时包后，可以清晰读出：<code>T+0.0ms</code> 收到对端 PDU → <code>T+0.3ms</code> 守护进程打出状态迁移日志 → <code>T+0.7ms</code> 内核发出 <code>RTM_NEWLINK</code> 端口状态变更通知，既能排障，又能直接产出<strong>协议收敛性能分解报告</strong>。
+    </p>
+
+    <h3>6.4 子系统 D：自定义协议帧注入器（Malformed / Edge-Case PDU Injector）</h3>
+    <p>正常对端守护进程永远只发合法报文，很难测到协议栈的异常分支（如环回检测、Key 突改、单向失步、非法 TLV 截断）。规划在实验台内置一个基于 Python Raw Socket (<code>AF_PACKET</code>) 的<strong>二层/三层协议帧手工构造与回放器</strong>：</p>
+    <ul>
+      <li><strong>LACPDU 状态位拨码盘</strong>：可视化勾选 8 个状态位（<code>Activity</code> / <code>Timeout</code> / <code>Aggregation</code> / <code>Sync</code> / <code>Collecting</code> / <code>Distributing</code> / <code>Defaulted</code> / <code>Expired</code>），自定义 System Priority、System MAC（如故意填成与被测端完全相同的 MAC 以触发环回保护逻辑！）、Key 值，一键单发或按指定速率连发到任意成员口。</li>
+      <li><strong>畸形包与压力 Fuzzing 模板</strong>：一键发送截断帧、错误 Subtype/Version、超长/未知 TLV、高频报文风暴（如 10,000 pps LACPDU 冲击），配合子系统 A/B 监测被测守护进程是否保持 CPU 稳定、零内存泄漏、零崩溃。</li>
+    </ul>
+  </section>
+
+  <!-- 7. 双主线总体演进路线图 -->
+  <section id="sec-roadmap">
+    <h2>7. 通用网络实验平台 — 双主线总体演进路线图（协议栈覆盖 × 守护进程调试）</h2>
+    <p>将<strong>横向协议扩展</strong>与<strong>纵向守护进程调试能力</strong>合流，分三个阶段平滑演进：</p>
+
+    <table>
+      <tr>
+        <th>演进阶段</th>
+        <th>主线一：网络协议与损伤扩展</th>
+        <th>主线二：协议守护进程调试能力</th>
+        <th>阶段里程碑价值</th>
+      </tr>
+      <tr>
+        <td><strong>Phase 1（近期优先）<br>L2/LACP 深度研发闭环</strong><br><em>（零重型外部依赖，立竿见影）</em></td>
+        <td>
+          1. <strong><code>tc netem</code> 链路损伤面板</strong>（延迟/抖动/黑洞丢包）<br>
+          2. <strong>BFD 毫秒探活联动</strong>（FRR <code>bfdd</code>）<br>
+          3. <strong>LLDP 邻居自动发现</strong>（<code>lldpd</code>）
+        </td>
+        <td>
+          1. <strong>守护进程全息看板</strong>（按 netns 扫 PID、核验 <code>/proc/pid/exe</code> 版本与编译时间、A/B 版本切换）<br>
+          2. <strong>状态快照 JSON Diff 器</strong>（<code>teamdctl</code> / <code>vtysh</code> 前后对比）<br>
+          3. <strong>实时 Netlink 监视器</strong>（<code>ip -ts monitor</code> 集成）
+        </td>
+        <td>
+          彻底打通 <code>teamd</code> 与自研 LACP 守护进程的日常改码、秒级重编、版本确认、黑洞超时验证与状态对比闭环。
+        </td>
+      </tr>
+      <tr>
+        <td><strong>Phase 2（中期进阶）<br>白盒源码调试 + 云网 Fabric</strong></td>
+        <td>
+          1. <strong>BGP EVPN + VXLAN 分布式网关</strong><br>
+          2. <strong>IPv6 双栈与 BGP Unnumbered</strong><br>
+          3. <strong>VRRP / Anycast 网关冗余</strong>
+        </td>
+        <td>
+          1. <strong>一键 <code>gdbserver</code> 挂载 + 自动生成 Cursor <code>launch.json</code></strong><br>
+          2. <strong>CoreDump 崩溃堆栈自动提取与 ASan 编译模式</strong><br>
+          3. <strong>LACPDU / 控制帧可视化构造与异常注入器</strong>
+        </td>
+        <td>
+          实现在网页点一下即可在 Cursor 源码单步断点调协议状态机，并具备 IEEE 802.3ad 异常/畸形报文完备测试能力；同时建成 Spine-Leaf EVPN 测试床。
+        </td>
+      </tr>
+      <tr>
+        <td><strong>Phase 3（远期高阶）<br>SONiC 全链联调与智算网络</strong></td>
+        <td>
+          1. <strong>SRv6 分段路由（End / End.DT4）</strong><br>
+          2. <strong>802.1ad QinQ 双层标签</strong><br>
+          3. <strong>M-LAG / EVPN ESI 多归属双活</strong>
+        </td>
+        <td>
+          1. <strong>三面微秒级因果时间轴对齐视图</strong>（Pcap + Syslog + Netlink + SONiC Redis <code>MONITOR</code>）<br>
+          2. <strong>收敛性能与守护进程资源基准压测报告一键导出</strong>
+        </td>
+        <td>
+          从单守护进程验证平滑过渡到 SONiC 全链路（协议进程 ↔ Redis <code>APPL_DB</code> ↔ <code>orchagent</code> ↔ SAI）级联调试与产品级性能验收。
+        </td>
+      </tr>
+    </table>
+  </section>
+</main>
+
+<script>
+function copyCode(btn) {
+  const pre = btn.parentElement.querySelector('pre');
+  if (!pre) return;
+  navigator.clipboard.writeText(pre.innerText).then(() => {
+    const old = btn.textContent;
+    btn.textContent = '已复制 ✓';
+    btn.classList.add('copied');
+    setTimeout(() => {
+      btn.textContent = old;
+      btn.classList.remove('copied');
+    }, 1500);
+  });
+}
+</script>
+</body>
+</html>

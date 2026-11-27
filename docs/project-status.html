@@ -42,7 +42,7 @@
   </header>
 
   <section>
-    <p class="note">相关页面：<a href="../README.md">README.md</a>　<a href="teamd-dev-guide.html"><strong>teamd 二次开发实战教程</strong></a>　<a href="lag-lab.md">实验手册 lag-lab.md</a>　<a href="lag-lab.xml">lag-lab.xml</a>　<a href="src-overview.html">src 代码结构</a>　<a href="swss.html">SWSS 详解</a>　<a href="teamd.html">teamd 容器</a>　讲稿 <a href="lag-lacp.pptx">lag-lacp.pptx</a>　同内容 Markdown：<a href="project-status.md">project-status.md</a></p>
+    <p class="note"><a href="index.html"><strong>🏠 总导航主页</strong></a>　<a href="../README.md">README.md</a>　<a href="iproute2-protocols.html"><strong>iproute2 协议全景与扩展蓝图</strong></a>　<a href="teamd-dev-guide.html"><strong>teamd 二次开发实战教程</strong></a>　<a href="lag-lab.md">实验手册 lag-lab.md</a>　<a href="lag-lab.xml">lag-lab.xml</a>　<a href="src-overview.html">src 代码结构</a>　<a href="swss.html">SWSS 详解</a>　<a href="teamd.html">teamd 容器</a>　讲稿 <a href="lag-lacp.pptx">lag-lacp.pptx</a>　同内容 Markdown：<a href="project-status.md">project-status.md</a></p>
     <p>状态只用六个：
       <span class="st st-todo">未开始</span>
       <span class="st st-wip">进行中</span>
@@ -77,7 +77,7 @@
 
   <section>
     <h2>2. 计划及进展</h2>
-    <p class="ok">更新日：<strong>2026-11-26</strong>。证据链指向本仓库已有文档与实验脚本，避免和手册打架。</p>
+    <p class="ok">更新日：<strong>2026-11-27</strong>。证据链指向本仓库已有文档与实验脚本，避免和手册打架。</p>
 
     <h3>学习与实验</h3>
     <table>
@@ -174,13 +174,13 @@
       <tr>
         <td>自研：协议栈</td>
         <td><span class="st st-todo">未开始</span></td>
-        <td>目标已记。倾向类似 CLI → DB → 协议进程 → orch → SAI。</td>
+        <td>目标已记。倾向类似 CLI → DB → 协议进程 → orch → SAI；已输出《<a href="iproute2-protocols.html">iproute2 协议全景与守护进程调试平台扩展蓝图</a>》明确数据面与控制面演进路线。</td>
         <td>先吃透 SONiC 这条链。</td>
       </tr>
       <tr>
         <td>自研：Telemetry / log / Troubleshooting / Alarm</td>
         <td><span class="st st-wip">进行中</span></td>
-        <td>实验工作台已先行落地 Syslog 正则关联追踪、网口实时 TX/RX pps 监控、在线抓包与多协议分层拆解（LACP/VLAN/OSPF/BGP/VXLAN + 导出 <code>.pcap</code>）原型；产品侧指标待量化。</td>
+        <td>实验工作台已先行落地 Syslog 正则关联追踪（含 <code>syslog.1</code> 跨天轮转智能提示）、网口实时 TX/RX pps 监控、在线抓包与多协议分层拆解（LACP/VLAN/OSPF/BGP/VXLAN + 导出 <code>.pcap</code>）原型，并在 <a href="iproute2-protocols.html">iproute2-protocols.html</a> 规划守护进程调试四大子系统（A/B 对打、<code>gdbserver</code> 源码断点、报文×状态×Netlink 三面透视镜、畸形 PDU 注入）；产品侧指标待量化。</td>
         <td>看 SONiC <code>tlm_teamd</code>、<code>STATE_DB</code>、pmon/telemetry 怎么做再收敛正式方案。</td>
       </tr>
       <tr>
@@ -192,17 +192,17 @@
       <tr>
         <td>扩展：LLDP、M-LAG、BGP EVPN Multi-Homing</td>
         <td><span class="st st-todo">未开始</span></td>
-        <td>L2 后续需求，当前只做 LAG/LACP（工作台已具备 OSPF/BGP/VXLAN/LLDP 抓包与基础实验能力）。</td>
+        <td>L2 后续需求，当前只做 LAG/LACP（工作台已具备 OSPF/BGP/VXLAN/LLDP 抓包与基础实验能力，扩展矩阵见 <a href="iproute2-protocols.html">iproute2-protocols.html</a>）。</td>
         <td>Option 选定后再排。</td>
       </tr>
     </table>
   </section>
 
   <section>
-    <h2>3. 当前结论（到 2026-11-26）</h2>
+    <h2>3. 当前结论（到 2026-11-27）</h2>
     <ul>
       <li>协议学习走实践，不先通读标准。</li>
-      <li>最小验证用 WSL + teamd，不编整棵 SONiC；已在 WSL 建成完整的通用可视化网络实验工作台（覆盖拓扑编排、模板持久化、L2 VLAN/LAG、L3 ECMP/OSPF/BGP/VXLAN、发流与在线抓包拆解）。</li>
+      <li>最小验证用 WSL + teamd，不编整棵 SONiC；已建成统一门户（<a href="index.html">docs/index.html</a>）与通用可视化网络实验工作台（覆盖拓扑编排、模板持久化、双版本 <code>teamd</code> 在线切换、L2 VLAN/LAG、L3 静态路由/ECMP/OSPF/BGP/VXLAN、发流与在线抓包拆解）。</li>
       <li>SONiC PortChannel 控制面走 Redis 总线；teamd 只覆盖 Linux 侧 LACP，配置和芯片不在 teamd 容器。</li>
       <li>Option 1 / Option 2 先不拍板。</li>
       <li>License 用到再拆。</li>
@@ -231,7 +231,11 @@
       </tr>
       <tr>
         <td>2026-11-26</td>
-        <td>打通 <code>teamd</code> 协议栈二次开发与跨平台可移植性改造：① 完成 <code>teamd_runner_lacp.c</code> 自定义状态机日志改造、增量编译（<code>scripts/build-teamd.sh --fast</code>）与故障倒换验证闭环，沉淀在线实战教程 <a href="teamd-dev-guide.html">teamd-dev-guide.html</a>（实验台新增 <code>/docs/*</code> 静态路由直读）；② 建立跨平台统一配置体系（<code>lab.env.example</code>、<code>scripts/lab_config.py</code>、<code>scripts/load-lab-env.sh</code>），消除全部脚本中的本机路径/用户名硬编码，自动适配原生 Linux 与 Windows WSL2（Syslog/journalctl、FRR 路径、默认路由网卡保护、<code>.gitattributes</code> LF 约束）；③ 新增一键环境体检与依赖安装脚本 <code>scripts/setup-env.sh</code> 及根目录 <code>README.md</code>。</td>
+        <td>打通 <code>teamd</code> 协议栈二次开发与跨平台可移植性改造：① 完成 <code>teamd_runner_lacp.c</code> 自定义状态机日志改造（补丁归档 <code>patches/libteam-my-lacp.patch</code>）、增量编译（<code>scripts/build-teamd.sh --fast</code>）与故障倒换验证闭环，沉淀在线实战教程 <a href="teamd-dev-guide.html">teamd-dev-guide.html</a>；② 建立跨平台统一配置体系（<code>lab.env.example</code>、<code>scripts/lab_config.py</code>、<code>scripts/load-lab-env.sh</code>），自动适配原生 Linux 与 Windows WSL2（Syslog/journalctl、FRR 路径、默认路由网卡保护、<code>.gitattributes</code> LF 约束），新增一键环境体检脚本 <code>scripts/setup-env.sh</code> 及 <a href="../README.md">README.md</a>。</td>
+      </tr>
+      <tr>
+        <td>2026-11-27</td>
+        <td>全站导航收口、协议调试蓝图与实验台体验升级：① 新建全站总导航门户 <a href="index.html">docs/index.html</a>（支持学习路径指引、分类筛选、实验台在线探活）并打通全部文档顶栏与 Web 服务 <code>/docs/</code>、<code>/README.md</code>、<code>.pptx</code> 直读路由；② 输出《<a href="iproute2-protocols.html">Linux iproute2 协议全景与守护进程调试平台扩展蓝图</a>》（规划 L2/L3/Overlay 矩阵与守护进程 A/B 对打、<code>gdbserver</code> 断点、三面透视镜、畸形帧注入四大调试子系统）；③ 重构静态路由/ECMP 独立配置卡片（独立节点与出接口选择器、联动开启转发）并入库 <code>lag-route</code> 实验模板；④ 为全站 6 张数据表格统一增加三态列点击排序（原始矩形 <code>▬</code> / 递增 <code>▲</code> / 递减 <code>▼</code>，支持 IPv4 数值与自然序号排序）；⑤ 新增 <code>teamd</code> 自编译版/系统原装版进程级实时标识与 Web 一键切换开关、<code>syslog.1</code> 跨天轮转一键重查，同步完善 <a href="teamd-dev-guide.html#sec-step5">teamd-dev-guide.html</a> 与 <a href="teamd.html#dual-version">teamd.html</a> / <code>teamd.md</code> 双版本找回及排坑章节。</td>
       </tr>
     </table>
     <p class="warn">下次更新：只改第 2 节对应行的状态、说明、下一步，并在本表加一行日期。不要另开一份进度文档。</p>

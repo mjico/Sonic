@@ -2,9 +2,9 @@
 
 11 月 18 日讨论落地。基线日期 2026-11-20。这是状态板，不是实验手册。
 
-浏览器打开：`docs/project-status.html`。
+浏览器打开：`docs/index.html`（全站总导航主页）或 `docs/project-status.html`。
 
-相关：`README.md`、`docs/teamd-dev-guide.html`、`docs/lag-lab.md`、`docs/lag-lab.xml`、`docs/src-overview.md`、`docs/swss.md`、`docs/teamd.md`、`docs/lag-lacp.pptx`。
+相关：`docs/index.html`、`README.md`、`docs/iproute2-protocols.html`、`docs/teamd-dev-guide.html`、`docs/lag-lab.md`、`docs/lag-lab.xml`、`docs/src-overview.md`、`docs/swss.md`、`docs/teamd.md`、`docs/lag-lacp.pptx`。
 
 状态只用六个：**未开始 / 进行中 / 部分完成 / 已完成 / 暂缓 / 阻塞**。
 
@@ -27,7 +27,7 @@
 
 ## 2. 计划及进展
 
-更新日：**2026-11-26**。证据链指向本仓库已有文档与实验脚本。
+更新日：**2026-11-27**。证据链指向本仓库已有文档与实验脚本。
 
 ### 学习与实验
 
@@ -56,15 +56,15 @@
 |---|---|---|---|
 | Option 1 vs Option 2 优劣势 | 阻塞 | 没有理解现有软件架构的情况下，很难得出结论。 | Lab B + 消息交互补完后再写对比。 |
 | 问题及我们的价值 | 进行中 | 讲稿 `docs/lag-lacp.pptx` 有场景和实现方式。尚未收成独立结论。 | 和 Option 对比一起写。 |
-| 自研：协议栈 | 未开始 | 目标已记。倾向类似 CLI → DB → 协议进程 → orch → SAI。 | 先吃透 SONiC 这条链。 |
-| 自研：Telemetry / log / Troubleshooting / Alarm | 进行中 | 实验工作台已先行落地 Syslog 正则关联追踪、网口实时 TX/RX pps 监控、在线抓包与多协议分层拆解（LACP/VLAN/OSPF/BGP/VXLAN + 导出 `.pcap`）原型；产品侧指标待量化。 | 看 SONiC `tlm_teamd`、`STATE_DB`、pmon/telemetry 怎么做再收敛正式方案。 |
+| 自研：协议栈 | 未开始 | 目标已记。倾向类似 CLI → DB → 协议进程 → orch → SAI；已输出《`iproute2` 协议全景与守护进程调试平台扩展蓝图》（`docs/iproute2-protocols.html`）明确数据面与控制面演进路线。 | 先吃透 SONiC 这条链。 |
+| 自研：Telemetry / log / Troubleshooting / Alarm | 进行中 | 实验工作台已先行落地 Syslog 正则关联追踪（含 `syslog.1` 跨天轮转智能提示）、网口实时 TX/RX pps 监控、在线抓包与多协议分层拆解（LACP/VLAN/OSPF/BGP/VXLAN + 导出 `.pcap`）原型，并在 `docs/iproute2-protocols.html` 规划守护进程调试四大子系统（A/B 对打、`gdbserver` 源码断点、报文×状态×Netlink 三面透视镜、畸形 PDU 注入）；产品侧指标待量化。 | 看 SONiC `tlm_teamd`、`STATE_DB`、pmon/telemetry 怎么做再收敛正式方案。 |
 | 自研：性能 / 收敛时间 / Dimension | 未开始 | 目标已记，无数字门槛。 | 利用现有发流器 + 实时抓包时间戳测切换收敛，再写 Dimension。 |
-| 扩展：LLDP、M-LAG、BGP EVPN Multi-Homing | 未开始 | L2 后续需求，当前只做 LAG/LACP（工作台已具备 OSPF/BGP/VXLAN/LLDP 抓包与基础实验能力）。 | Option 选定后再排。 |
+| 扩展：LLDP、M-LAG、BGP EVPN Multi-Homing | 未开始 | L2 后续需求，当前只做 LAG/LACP（工作台已具备 OSPF/BGP/VXLAN/LLDP 抓包与基础实验能力，扩展矩阵见 `docs/iproute2-protocols.html`）。 | Option 选定后再排。 |
 
-## 3. 当前结论（到 2026-11-26）
+## 3. 当前结论（到 2026-11-27）
 
 - 协议学习走实践，不先通读标准。
-- 最小验证用 WSL + teamd，不编整棵 SONiC；已在 WSL 建成完整的通用可视化网络实验工作台（覆盖拓扑编排、模板持久化、L2 VLAN/LAG、L3 ECMP/OSPF/BGP/VXLAN、发流与在线抓包拆解）。
+- 最小验证用 WSL + teamd，不编整棵 SONiC；已建成统一门户（`docs/index.html`）与通用可视化网络实验工作台（覆盖拓扑编排、模板持久化、双版本 `teamd` 在线切换、L2 VLAN/LAG、L3 静态路由/ECMP/OSPF/BGP/VXLAN、发流与在线抓包拆解）。
 - SONiC PortChannel 控制面走 Redis 总线；teamd 只覆盖 Linux 侧 LACP，配置和芯片不在 teamd 容器。
 - Option 1 / Option 2 先不拍板。
 - License 用到再拆。
@@ -77,6 +77,7 @@
 | 2026-11-23 | 更正：teamsyncd 部署在 teamd 容器，不在 swss 容器（依据 sonic-buildimage supervisord 模板）。已改 swss、teamd、src-overview 页和 PPT 脚本；teamd 页新增“和容器外怎么交互”一节。 |
 | 2026-11-25 | 建成 WSL 通用网络实验工作台（`scripts/wsl-syslog-web.py` + `scripts/net_topo_builder.py`）：新增无界平移缩放 SVG 实时拓扑画布（含 `Ctrl+Z` 布局回退与连通拓扑分组过滤）、多空间多流 UDP 发流器（`scripts/traffic-gen.py`）、LACP 故障倒换脚本（`scripts/lacp-failover-lab.sh`）、二层 VLAN-aware 网桥 Access/Trunk/802.1Q/FDB 及双交换机模板（`scripts/l2-dc-vlan-lab.sh`）、按 `netns` 隔离的 FRR OSPF/BGP 动态路由面板，以及高阶 `ip` 工具箱（ECMP 多下一跳、ARP、VXLAN、VRF、`ip rule` 策略路由）。 |
 | 2026-11-26 | 完善实验工作台运维与排障闭环：① 支持自定义拓扑模板保存/加载恢复（含画布排版状态与底层重建命令完整回显）及带自动备份的一键清空；② 在节点、连线、IP/ECMP 路由、LAG/网桥四个 Tab 页顶部新增元素总览表，支持行内修改/重命名/成员动态增删/删除及上下游依赖关系拦截提示；③ 在接口状态监控中新增实时抓包与多协议深度拆解模块（`scripts/packet_capture.py`，支持单口与 `any` 汇总抓包、BPF 协议快筛、LACP/VLAN/ARP/ICMP/OSPF/BGP/VXLAN 逐层解析、Hex 对照及标准 `.pcap` 导出）。 |
-| 2026-11-26 | 打通 `teamd` 协议栈二次开发与跨平台可移植性改造：① 完成 `teamd_runner_lacp.c` 自定义状态机日志改造、增量编译（`scripts/build-teamd.sh --fast`）与故障倒换验证闭环，沉淀在线实战教程 `docs/teamd-dev-guide.html`（实验台新增 `/docs/*` 静态路由直读）；② 建立跨平台统一配置体系（`lab.env.example`、`scripts/lab_config.py`、`scripts/load-lab-env.sh`），消除全部脚本中的本机路径/用户名硬编码，自动适配原生 Linux 与 Windows WSL2（Syslog/journalctl、FRR 路径、默认路由网卡保护、`.gitattributes` LF 约束）；③ 新增一键环境体检与依赖安装脚本 `scripts/setup-env.sh` 及根目录 `README.md`。 |
+| 2026-11-26 | 打通 `teamd` 协议栈二次开发与跨平台可移植性改造：① 完成 `teamd_runner_lacp.c` 自定义状态机日志改造（补丁归档 `patches/libteam-my-lacp.patch`）、增量编译（`scripts/build-teamd.sh --fast`）与故障倒换验证闭环，沉淀在线实战教程 `docs/teamd-dev-guide.html`；② 建立跨平台统一配置体系（`lab.env.example`、`scripts/lab_config.py`、`scripts/load-lab-env.sh`），自动适配原生 Linux 与 Windows WSL2（Syslog/journalctl、FRR 路径、默认路由网卡保护、`.gitattributes` LF 约束），新增一键环境体检脚本 `scripts/setup-env.sh` 及 `README.md`。 |
+| 2026-11-27 | 全站导航收口、协议调试蓝图与实验台体验升级：① 新建全站总导航门户 `docs/index.html`（支持学习路径指引、分类筛选、实验台在线探活）并打通全部文档顶栏与 Web 服务 `/docs/`、`/README.md`、`.pptx` 直读路由；② 输出《Linux `iproute2` 协议全景与守护进程调试平台扩展蓝图》（`docs/iproute2-protocols.html`，规划 L2/L3/Overlay 矩阵与守护进程 A/B 对打、`gdbserver` 断点、三面透视镜、畸形帧注入四大调试子系统）；③ 重构静态路由/ECMP 独立配置卡片（独立节点与出接口选择器、联动开启转发）并入库 `lag-route` 实验模板；④ 为全站 6 张数据表格统一增加三态列点击排序（原始矩形 `▬` / 递增 `▲` / 递减 `▼`，支持 IPv4 数值与自然序号排序）；⑤ 新增 `teamd` 自编译版/系统原装版进程级实时标识与 Web 一键切换开关、`syslog.1` 跨天轮转一键重查，同步完善 `teamd-dev-guide.html` 与 `teamd.html`/`teamd.md` 双版本找回及排坑章节。 |
 
 下次更新：只改第 2 节对应行的状态、说明、下一步，并在本表加一行日期。不要另开一份进度文档。

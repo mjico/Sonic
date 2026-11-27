@@ -769,7 +769,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
       <h1>WSL & 容器 通用网络实验工作台</h1>
       <div class="sub">
         通用接口速率监控 · 自定义多流发包器 · 实时正则 Syslog
-        <span style="margin-left:10px;opacity:.85;">| 📚 <a href="/docs/iproute2-protocols.html" target="_blank" style="color:#7ee0c6;text-decoration:none;font-weight:600;">iproute2 协议全景与扩展蓝图</a> · <a href="/docs/teamd-dev-guide.html" target="_blank" style="color:#93c5fd;text-decoration:none;">teamd 二次开发教程</a> · <a href="/docs/project-status.html" target="_blank" style="color:#93c5fd;text-decoration:none;">进展看板</a></span>
+        <span style="margin-left:10px;opacity:.92;">| <a href="/docs/" target="_blank" style="color:#fde68a;text-decoration:none;font-weight:700;">🏠 总导航主页</a> · <a href="/docs/iproute2-protocols.html" target="_blank" style="color:#7ee0c6;text-decoration:none;font-weight:600;">协议与调试蓝图</a> · <a href="/docs/teamd-dev-guide.html" target="_blank" style="color:#93c5fd;text-decoration:none;">teamd 二次开发教程</a> · <a href="/docs/project-status.html" target="_blank" style="color:#93c5fd;text-decoration:none;">进展看板</a></span>
       </div>
     </div>
     <div class="header-right">
@@ -4808,9 +4808,25 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(script_body)))
             self.end_headers()
             self.wfile.write(script_body)
+        elif parsed.path in ("/docs", "/portal"):
+            self.send_response(HTTPStatus.FOUND)
+            self.send_header("Location", "/docs/")
+            self.end_headers()
+        elif parsed.path in ("/README.md", "/lab.env.example"):
+            root_file = os.path.realpath(os.path.join(SCRIPT_DIR, "..", parsed.path.lstrip("/")))
+            if not os.path.isfile(root_file):
+                self.send_error(HTTPStatus.NOT_FOUND, "File Not Found")
+                return
+            with open(root_file, "rb") as fp:
+                raw_bytes = fp.read()
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw_bytes)))
+            self.end_headers()
+            self.wfile.write(raw_bytes)
         elif parsed.path.startswith("/docs/"):
             docs_dir = os.path.realpath(os.path.join(SCRIPT_DIR, "..", "docs"))
-            rel_name = parsed.path[len("/docs/"):].lstrip("/")
+            rel_name = parsed.path[len("/docs/"):].lstrip("/") or "index.html"
             target = os.path.realpath(os.path.join(docs_dir, rel_name))
             if not (target.startswith(docs_dir + os.sep) and os.path.isfile(target)):
                 self.send_error(HTTPStatus.NOT_FOUND, "Doc Not Found")
@@ -4821,6 +4837,7 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 ".md": "text/plain; charset=utf-8",
                 ".css": "text/css; charset=utf-8",
                 ".xml": "application/xml; charset=utf-8",
+                ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
             }
             ctype = ctype_map.get(ext, "application/octet-stream")
             with open(target, "rb") as fp:

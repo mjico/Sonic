@@ -44,6 +44,10 @@ install_build_deps() {
 sync_sources() {
   mkdir -p "$SRC"
   tar -C "$SRC_ORIGIN" --exclude .git -cf - . | tar -C "$SRC" -xf -
+  # 若全新克隆环境中子模块尚未打入 [MY-LACP] 示例补丁，自动从仓库 patches/ 应用
+  if [[ -f "$REPO_ROOT/patches/libteam-my-lacp.patch" ]] && ! grep -q '\[MY-LACP\]' "$SRC/teamd/teamd_runner_lacp.c" 2>/dev/null; then
+    patch -d "$SRC" -p1 < "$REPO_ROOT/patches/libteam-my-lacp.patch" || true
+  fi
   find "$SRC" -type f \( -name '*.c' -o -name '*.h' -o -name '*.am' -o -name '*.ac' -o -name '*.in' -o -name '*.sh' \) \
     -exec sed -i 's/\r$//' {} +
 }
