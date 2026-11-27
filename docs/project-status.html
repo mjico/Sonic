@@ -91,7 +91,7 @@
       <tr>
         <td>搭建开发测试环境</td>
         <td><span class="st st-done">已完成</span></td>
-        <td>支持 Windows WSL2 与原生 Linux 双平台开箱部署（统一配置 <code>lab.env.example</code>、加载器 <code>scripts/lab_config.py</code> &amp; <code>scripts/load-lab-env.sh</code>、一键体检与依赖安装 <code>scripts/setup-env.sh</code>、跨平台 <code>README.md</code>）。已建成通用可视化网络实验工作台（<code>scripts/wsl-syslog-web.py</code>、<code>scripts/net_topo_builder.py</code>、<code>scripts/packet_capture.py</code>、<code>scripts/traffic-gen.py</code>）：含无界缩放/回退 SVG 拓扑画布、模板保存/恢复与命令回显、四类资源总览表增删改查与依赖拦截、VLAN/VXLAN/VRF/OSPF/BGP 配置、多流发流器、实时 pps 监控及在线抓包协议分析。</td>
+        <td>支持 Windows WSL2 与原生 Linux 双平台开箱部署（统一配置 <code>lab.env.example</code>、加载器 <code>scripts/lab_config.py</code> &amp; <code>scripts/load-lab-env.sh</code>、一键体检与依赖安装 <code>scripts/setup-env.sh</code>、跨平台 <code>README.md</code>），并提供实验台独立便携版打包脚本 <code>scripts/pack-workbench.py</code>（一键输出不含开发日志与 <code>src/*</code> 源码树的 <code>dist/net-workbench-portable.zip</code>，内含 <code>install.sh</code> / <code>start-workbench.sh</code> / <code>stop-workbench.sh</code> 与独立实操教程）。已建成通用可视化网络实验工作台（<code>scripts/wsl-syslog-web.py</code>、<code>scripts/net_topo_builder.py</code>、<code>scripts/packet_capture.py</code>、<code>scripts/traffic-gen.py</code>）：含无界缩放/回退与 Clos 纵向分层 SVG 拓扑画布、三大内置实验模板（双机 LACP、<code>sw1↔sw2</code> VLAN Trunk、<code>2-Spine × 3-Leaf × 3-Host</code> ECMP + VXLAN VNI 100）、统一防冲突模板加载弹窗与命令回显、全站三态列排序与四类资源 CRUD 依赖拦截、VLAN/VXLAN/VRF/OSPF/BGP 配置、多流发流器、实时 pps 监控及在线抓包协议分析。</td>
         <td>按需维护与随实验演进。</td>
       </tr>
       <tr>
@@ -133,7 +133,7 @@
       <tr>
         <td>业务链相关 APP 代码 clone / 编译 / 部署运行</td>
         <td><span class="st st-part">部分完成</span></td>
-        <td>已 clone：sonic-utilities、sonic-swss、sonic-sairedis、libteam、yang。已跑通 <code>src/libteam/teamd/teamd_runner_lacp.c</code> 协议栈源码修改 → <code>scripts/build-teamd.sh --fast</code> 秒级增量编译部署至 <code>/opt/libteam-dev</code> → 双机 LACP 断线倒换自定义日志验证闭环（实战教程 <a href="teamd-dev-guide.html">teamd-dev-guide.html</a>）。SONiC 整链容器部署还在研究。</td>
+        <td>已 clone：sonic-utilities、sonic-swss、sonic-sairedis、libteam、yang。已跑通 <code>src/libteam/teamd/teamd_runner_lacp.c</code> 协议栈源码修改（补丁持久化于 <code>patches/libteam-my-lacp.patch</code>，新机器首次编译自动套用）→ <code>scripts/build-teamd.sh --fast</code> 秒级增量编译部署至 <code>/opt/libteam-dev</code> → Web 双版本 <code>teamd</code> 在线切换与双机 LACP 断线倒换自定义日志验证闭环（实战教程 <a href="teamd-dev-guide.html">teamd-dev-guide.html</a>）。SONiC 整链容器部署还在研究。</td>
         <td>Lab B 里验证 teammgrd / teamsyncd / orchagent；不编整棵 sonic-buildimage。</td>
       </tr>
       <tr>
@@ -202,7 +202,7 @@
     <h2>3. 当前结论（到 2026-11-27）</h2>
     <ul>
       <li>协议学习走实践，不先通读标准。</li>
-      <li>最小验证用 WSL + teamd，不编整棵 SONiC；已建成统一门户（<a href="index.html">docs/index.html</a>）与通用可视化网络实验工作台（覆盖拓扑编排、模板持久化、双版本 <code>teamd</code> 在线切换、L2 VLAN/LAG、L3 静态路由/ECMP/OSPF/BGP/VXLAN、发流与在线抓包拆解）。</li>
+      <li>最小验证用 WSL + teamd，不编整棵 SONiC；已建成统一门户（<a href="index.html">docs/index.html</a>）与通用可视化网络实验工作台（覆盖拓扑编排、模板持久化、双版本 <code>teamd</code> 在线切换、L2 VLAN/LAG、L3 静态路由/ECMP/OSPF/BGP、<code>2-Spine × 3-Leaf</code> VXLAN 大二层、发流与在线抓包拆解），并支持通过 <code>scripts/pack-workbench.py</code> 一键打成纯净便携压缩包对外独立部署。</li>
       <li>SONiC PortChannel 控制面走 Redis 总线；teamd 只覆盖 Linux 侧 LACP，配置和芯片不在 teamd 容器。</li>
       <li>Option 1 / Option 2 先不拍板。</li>
       <li>License 用到再拆。</li>
@@ -235,7 +235,7 @@
       </tr>
       <tr>
         <td>2026-11-27</td>
-        <td>全站导航收口、协议调试蓝图与实验台体验升级：① 新建全站总导航门户 <a href="index.html">docs/index.html</a>（支持学习路径指引、分类筛选、实验台在线探活）并打通全部文档顶栏与 Web 服务 <code>/docs/</code>、<code>/README.md</code>、<code>.pptx</code> 直读路由；② 输出《<a href="iproute2-protocols.html">Linux iproute2 协议全景与守护进程调试平台扩展蓝图</a>》（规划 L2/L3/Overlay 矩阵与守护进程 A/B 对打、<code>gdbserver</code> 断点、三面透视镜、畸形帧注入四大调试子系统）；③ 重构静态路由/ECMP 独立配置卡片（独立节点与出接口选择器、联动开启转发）并入库 <code>lag-route</code> 实验模板；④ 为全站 6 张数据表格统一增加三态列点击排序（原始矩形 <code>▬</code> / 递增 <code>▲</code> / 递减 <code>▼</code>，支持 IPv4 数值与自然序号排序）；⑤ 新增 <code>teamd</code> 自编译版/系统原装版进程级实时标识与 Web 一键切换开关、<code>syslog.1</code> 跨天轮转一键重查，同步完善 <a href="teamd-dev-guide.html#sec-step5">teamd-dev-guide.html</a> 与 <a href="teamd.html#dual-version">teamd.html</a> / <code>teamd.md</code> 双版本找回及排坑章节；⑥ 内置数据中心「2-Spine × 3-Leaf × 3-Host 跨三层 ECMP + VXLAN 大二层互通（VNI 100）」预设模板（<code>scripts/vxlan-dc-lab.sh</code> 与 <code>templates/topologies/preset-vxlan-vni100.*</code>，支持多 VTEP 头端复制 FDB 与双 Spine 四层哈希分担）、修复 Ubuntu <code>iproute2</code> 在 VXLAN 下输出裸词 <code>fan-map</code> 导致拓扑连线解析失败的兼容性缺陷，并打通顶栏「加载配置并搭拓扑」统一清空备份/冲突检测弹窗与 SVG 上下分层 Clos 纵向连线及 VXLAN 总线可视化；⑦ 新增实验台独立便携版打包脚本 <code>scripts/pack-workbench.py</code>（输出 <code>dist/net-workbench-portable.zip</code>，自动剥离开发文档、开发日志与 <code>src/*</code> 源码子模块，内置一键安装启停脚本与独立教程）。</td>
+        <td>全站导航收口、协议调试蓝图、Clos VXLAN 模板与独立便携包构建：① 新建全站总导航门户 <a href="index.html">docs/index.html</a>（支持学习路径指引、分类筛选、实验台在线探活）并打通全部文档顶栏与 Web 服务 <code>/docs/</code>、<code>/README.md</code>、<code>.pptx</code> 直读路由；② 输出《<a href="iproute2-protocols.html">Linux iproute2 协议全景与守护进程调试平台扩展蓝图</a>》（规划 L2/L3/Overlay 矩阵与守护进程 A/B 对打、<code>gdbserver</code> 断点、三面透视镜、畸形帧注入四大调试子系统）；③ 持久化归档 <code>libteam</code> 状态机二次开发补丁 <code>patches/libteam-my-lacp.patch</code>（<code>scripts/build-teamd.sh</code> 支持首次自动打补丁），新增 <code>teamd</code> 自编译版/系统原装版进程级实时标识与 Web 一键切换开关、<code>syslog.1</code> 跨天轮转一键重查，同步完善 <a href="teamd-dev-guide.html#sec-step5">teamd-dev-guide.html</a> 与 <a href="teamd.html#dual-version">teamd.html</a> / <code>teamd.md</code> 双版本找回及排坑章节；④ 重构静态路由/ECMP 独立配置卡片（独立节点与出接口选择器、联动开启转发）并入库 <code>lag-route</code> 实验模板，同时为全站 6 张数据表格统一增加三态列点击排序（原始矩形 <code>▬</code> / 递增 <code>▲</code> / 递减 <code>▼</code>，支持 IPv4 数值与自然序号排序）；⑤ 内置数据中心「<code>2-Spine × 3-Leaf × 3-Host</code> 跨三层 ECMP + VXLAN 大二层互通（VNI 100）」预设模板（<code>scripts/vxlan-dc-lab.sh</code> 与 <code>templates/topologies/preset-vxlan-vni100.*</code>，支持多 VTEP 头端复制 FDB 导入导出与双 Spine 四层哈希分担）、修复 Ubuntu <code>iproute2</code> 在 VXLAN 下输出裸词 <code>fan-map</code> 导致拓扑连线解析失败的兼容性缺陷，并打通顶栏「加载配置并搭拓扑」统一清空备份/冲突检测弹窗与 SVG 上下分层 Clos 纵向 S 曲线及多 VTEP VXLAN 总线可视化；⑥ 新增实验台独立便携版构建脚本 <code>scripts/pack-workbench.py</code>（一键输出 <code>dist/net-workbench-portable.zip</code>，剔除全部开发文档、开发日志与 <code>src/*</code> 源码子模块，强制 LF 换行与 Unix <code>+x</code> 权限位，内置 <code>install.sh</code> / <code>start-workbench.sh</code> / <code>stop-workbench.sh</code> 及独立安装实操教程 <code>README.md</code> + <code>docs/index.html</code>）。</td>
       </tr>
     </table>
     <p class="warn">下次更新：只改第 2 节对应行的状态、说明、下一步，并在本表加一行日期。不要另开一份进度文档。</p>

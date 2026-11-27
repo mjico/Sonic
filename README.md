@@ -77,9 +77,19 @@ sudo python3 scripts/wsl-syslog-web.py
 - **teamd 二次开发实战教程**：`http://127.0.0.1:8765/docs/teamd-dev-guide.html`
 
 工作台内置能力：
-- **拓扑画布与配置管理**：可视化创建/修改/删除 `netns` 节点、`veth` 连线、LACP 聚合口、VLAN-aware 网桥（Access/Trunk/PVID）、IP/ECMP 多下一跳路由、VXLAN、VRF、FRR OSPF/BGP，支持模板保存/恢复与依赖拦截。
+- **拓扑画布与配置管理**：可视化创建/修改/删除 `netns` 节点、`veth` 连线、LACP 聚合口、VLAN-aware 网桥（Access/Trunk/PVID）、IP/ECMP 多下一跳路由、VXLAN（含 `2-Spine × 3-Leaf × 3-Host` Clos 预设与多 VTEP 头端复制）、VRF、FRR OSPF/BGP，支持防冲突模板保存/恢复与依赖拦截。
 - **流量与故障演练**：内置多流 UDP 发流器（验证 L2/L3/L4 哈希分流）、端口毫秒级 pps 监控、一键链路 Down/Up 断线收敛测试。
-- **在线抓包拆解**：无需安装 Wireshark，直接在网页端抓取并逐层解析 **LACPDU（Actor/Partner 状态位）**、802.1Q VLAN、ARP、ICMP、OSPF、BGP、VXLAN，支持导出标准 `.pcap`。
+- **在线抓包拆解**：无需安装 Wireshark，直接在网页端抓取并逐层解析 **LACPDU（Actor/Partner 状态位）**、802.1Q VLAN、ARP、ICMP、OSPF、BGP、VXLAN（含外层+内层报文递归拆解），支持导出标准 `.pcap`。
+
+### 2.5 独立便携版打包分发（剥离研发文档与源码子模块）
+
+如果只需要将「可视化网络实验工作台」发给其他同事或独立部署到实验服务器（不包含本仓库的 SONiC 研究文档、开发日志与 `src/*` 子模块源码树）：
+
+```bash
+python3 scripts/pack-workbench.py
+```
+
+生成的 `dist/net-workbench-portable.zip`（约 150 KB）解压后自带 `install.sh`、`start-workbench.sh`、`stop-workbench.sh` 及独立图文实操教程（`README.md` + `docs/index.html`），开箱即用。
 
 ---
 
@@ -147,24 +157,30 @@ Sonic/
 ├── lab.env.example              # 跨平台统一参数配置模板（复制为 lab.env 本地覆盖）
 ├── README.md                    # 跨平台部署、依赖与配置总说明（本文档）
 ├── docs/                        # 架构解析与实操手册（均可通过实验台 /docs/<文件名> 在线浏览）
+│   ├── index.html               # 全站总导航主页（含推荐路径、分类检索与服务探活）
+│   ├── iproute2-protocols.html  # Linux iproute2 协议全景与守护进程调试平台扩展蓝图
 │   ├── teamd-dev-guide.html     # teamd / libteam 二次开发手把手实战教程
 │   ├── teamd.html / .md         # SONiC docker-teamd 容器与内部四进程详解
 │   ├── swss.html / .md          # SONiC SWSS 架构与消息流详解
 │   ├── src-overview.html / .md  # SONiC LAG 业务链源码全景图
 │   ├── lag-lab.md               # Lab A (netns) 与 Lab B (docker-sonic-vs) 命令行手册
 │   └── project-status.html/.md  # 项目需求、计划与进展看板
+├── patches/
+│   └── libteam-my-lacp.patch    # libteam 状态机自定义日志二次开发补丁（build-teamd.sh 自动套用）
 ├── scripts/
 │   ├── setup-env.sh             # 跨平台一键环境体检 (--check) 与依赖安装 (--install)
+│   ├── pack-workbench.py        # 实验台独立便携版打包脚本（输出 dist/net-workbench-portable.zip）
 │   ├── lab_config.py            # Python 端统一配置加载与平台自动探测模块
 │   ├── load-lab-env.sh          # Bash 端统一配置加载器
 │   ├── wsl-syslog-web.py        # 可视化网络实验工作台主服务（零第三方依赖）
-│   ├── net_topo_builder.py      # 拓扑发现、L2/L3/LAG/FRR 编排与模板持久化后端
+│   ├── net_topo_builder.py      # 拓扑发现、L2/L3/LAG/VXLAN/FRR 编排与模板持久化后端
 │   ├── packet_capture.py        # 实时 tcpdump 抓包与 LACP/VLAN/OSPF/BGP/VXLAN 解码器
 │   ├── traffic-gen.py           # 多命名空间多流 UDP 发流与吸收器
 │   ├── build-teamd.sh           # teamd/libteam 隔离编译脚本（支持 --fast 秒级增量编译）
 │   ├── build-wsl-kernel.sh      # WSL2 自定义内核编译脚本（自动识别当前 Windows 用户）
 │   ├── lacp-failover-lab.sh     # 双机双线 LACP 持续流量与断线倒换脚本
-│   └── l2-dc-vlan-lab.sh        # 双交换机 LACP Trunk + 多 VLAN 二层数据中心实验脚本
+│   ├── l2-dc-vlan-lab.sh        # 双交换机 LACP Trunk + 多 VLAN 二层数据中心实验脚本
+│   └── vxlan-dc-lab.sh          # 2-Spine × 3-Leaf × 3-Host ECMP + VXLAN (VNI 100) 实验脚本
 ├── templates/topologies/        # Web 工作台保存的自定义拓扑模板
 └── src/                         # Git 子模块源码树
     ├── libteam/                 # 上游 libteam + teamd 协议栈源码（二次开发主战场）

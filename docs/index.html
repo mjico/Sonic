@@ -326,9 +326,9 @@
           </div>
           <p class="card-desc">零外部依赖的本地全栈网络仿真与排障中心，支持宿主机、多 <code>ip netns</code> 命名空间与 Docker 容器统一纳管。</p>
           <ul class="card-highlights">
-            <li>无界缩放 SVG 实时拓扑图、自定义模板保存/恢复、四类资源 CRUD 总览表与依赖拦截</li>
-            <li>一键编排 LACP 聚合、VLAN Access/Trunk、ECMP 多路径、VXLAN、VRF 及 FRR OSPF/BGP</li>
-            <li>内置 32 流 UDP 发流器、毫秒级 pps 速率监控、在线 LACPDU/VLAN/BGP 抓包拆解与 Syslog 追踪</li>
+            <li>无界缩放 Clos 分层 SVG 实时拓扑图、防冲突模板保存/恢复、三态排序 CRUD 总览表</li>
+            <li>一键编排 LACP 聚合、VLAN Trunk、ECMP、<code>2-Spine × 3-Leaf</code> VXLAN、VRF 及 OSPF/BGP</li>
+            <li>内置 32 流 UDP 发流器、毫秒级 pps 速率监控、在线 LACPDU/VLAN/VXLAN 抓包拆解与 Syslog 追踪</li>
           </ul>
         </div>
         <div class="card-foot">
@@ -347,9 +347,9 @@
           </div>
           <p class="card-desc">从新电脑 <code>git clone --recurse-submodules</code> 到完整跑通全部功能的标准指南（覆盖原生 Linux 与 Windows WSL2）。</p>
           <ul class="card-highlights">
-            <li>原生 Linux vs Windows WSL2 内核与软件包依赖对比表</li>
+            <li>原生 Linux vs Windows WSL2 内核与软件包依赖对比表，及 <code>lab.env</code> 全量参数速查表</li>
             <li>一键环境体检与依赖安装脚本 <code>scripts/setup-env.sh</code> 使用说明</li>
-            <li>统一配置文件 <code>lab.env</code> 全量参数速查表</li>
+            <li>支持通过 <code>scripts/pack-workbench.py</code> 一键构建剥离开发日志与源码树的独立便携压缩包</li>
           </ul>
         </div>
         <div class="card-foot">
