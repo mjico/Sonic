@@ -116,6 +116,18 @@ def apply_custom_teamd_env() -> str:
         return custom_teamd
 
     # 查找当前系统默认 teamd
+    cur_path = os.environ.get("PATH", "")
+    clean_parts = [p for p in cur_path.split(":") if p and p != bin_dir]
+    os.environ["PATH"] = ":".join(clean_parts)
+    cur_ld = os.environ.get("LD_LIBRARY_PATH", "")
+    clean_ld = [p for p in cur_ld.split(":") if p and p != lib_dir]
+    if clean_ld:
+        os.environ["LD_LIBRARY_PATH"] = ":".join(clean_ld)
+    else:
+        os.environ.pop("LD_LIBRARY_PATH", None)
+
+    if os.path.isfile("/usr/bin/teamd") and os.access("/usr/bin/teamd", os.X_OK):
+        return "/usr/bin/teamd"
     try:
         p = subprocess.run(["which", "teamd"], capture_output=True, text=True, timeout=2)
         if p.returncode == 0 and p.stdout.strip():
@@ -123,6 +135,95 @@ def apply_custom_teamd_env() -> str:
     except Exception:
         pass
     return "/usr/bin/teamd"
+
+
+def get_teamd_status() -> dict:
+    """获取当前系统的双版本 teamd 状态及正在运行的 LAG 进程实际加载路径"""
+    prefix = get_str("LIBTEAM_PREFIX", "/opt/libteam-dev").strip()
+    custom_bin = os.path.join(prefix, "bin", "teamd")
+    system_bin = "/usr/bin/teamd"
+    custom_exists = os.path.isfile(custom_bin) and os.access(custom_bin, os.X_OK)
+    system_exists = os.path.isfile(system_bin) and os.access(system_bin, os.X_OK)
+
+    mode = get_str("USE_CUSTOM_TEAMD", "auto").strip().lower()
+    if mode in ("true", "1", "yes", "on"):
+        use_custom = custom_exists
+    elif mode == "auto":
+        use_custom = custom_exists
+    else:
+        use_custom = False
+
+    active_bin = custom_bin if use_custom else system_bin
+
+    running_lags: dict[str, dict] = {}
+    run_dir = "/var/run/teamd"
+    if os.path.isdir(run_dir):
+        for fn in os.listdir(run_dir):
+            if not fn.endswith(".pid"):
+                continue
+            lag_name = fn[:-4]
+            try:
+                pid_txt = open(os.path.join(run_dir, fn), "r", encoding="utf-8").read().strip()
+                pid = int(pid_txt)
+                exe = os.path.realpath(f"/proc/{pid}/exe")
+                if os.path.exists(f"/proc/{pid}"):
+                    running_lags[lag_name] = {
+                        "pid": pid,
+                        "exe": exe,
+                        "is_custom": exe.startswith(prefix),
+                    }
+            except Exception:
+                pass
+
+    return {
+        "mode": mode,
+        "active_bin": active_bin,
+        "is_custom_active": use_custom,
+        "custom_bin": custom_bin,
+        "custom_exists": custom_exists,
+        "system_bin": system_bin,
+        "system_exists": system_exists,
+        "running_lags": running_lags,
+    }
+
+
+def switch_teamd_version(use_custom: bool) -> dict:
+    """在线切换 Web 实验台与后续脚本使用的 teamd 版本（写入 lab.env 并即时更新进程环境变量）"""
+    prefix = get_str("LIBTEAM_PREFIX", "/opt/libteam-dev").strip()
+    custom_bin = os.path.join(prefix, "bin", "teamd")
+    if use_custom and not (os.path.isfile(custom_bin) and os.access(custom_bin, os.X_OK)):
+        raise ValueError(f"未检测到自编译版本 {custom_bin}，请先执行 bash scripts/build-teamd.sh 编译")
+
+    new_val = "auto" if use_custom else "false"
+    env_path = os.path.join(REPO_ROOT, "lab.env")
+    example_path = os.path.join(REPO_ROOT, "lab.env.example")
+
+    lines: list[str] = []
+    if os.path.isfile(env_path):
+        with open(env_path, "r", encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    elif os.path.isfile(example_path):
+        with open(example_path, "r", encoding="utf-8") as f:
+            lines = f.read().splitlines()
+
+    replaced = False
+    out_lines: list[str] = []
+    for ln in lines:
+        if re.match(r"^\s*USE_CUSTOM_TEAMD\s*=", ln):
+            out_lines.append(f"USE_CUSTOM_TEAMD={new_val}")
+            replaced = True
+        else:
+            out_lines.append(ln)
+    if not replaced:
+        out_lines.append(f"USE_CUSTOM_TEAMD={new_val}")
+
+    with open(env_path, "w", encoding="utf-8", newline="\n") as f:
+        f.write("\n".join(out_lines) + "\n")
+
+    os.environ["USE_CUSTOM_TEAMD"] = new_val
+    CFG["USE_CUSTOM_TEAMD"] = new_val
+    apply_custom_teamd_env()
+    return {"ok": True, **get_teamd_status()}
 
 
 def resolve_syslog_paths() -> tuple[str, str]:

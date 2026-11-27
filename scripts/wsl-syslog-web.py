@@ -277,6 +277,7 @@ def discover_environment() -> dict:
     for s in scopes:
         scope_ifaces[s["id"]] = list_ifaces_in_scope(s["id"])
 
+    t_status = lab_config.get_teamd_status()
     return {
         "ok": True,
         "scopes": scopes,
@@ -284,7 +285,8 @@ def discover_environment() -> dict:
         "protected_host_ifaces": sorted(lab_config.get_protected_host_ifaces()),
         "syslog_path": SYSLOG_PATH if os.path.exists(SYSLOG_PATH) else "journalctl",
         "is_wsl": lab_config.is_wsl(),
-        "active_teamd": ACTIVE_TEAMD_BIN,
+        "active_teamd": t_status["active_bin"],
+        "teamd_info": t_status,
     }
 
 
@@ -765,7 +767,10 @@ INDEX_HTML = r"""<!DOCTYPE html>
   <header>
     <div>
       <h1>WSL & 容器 通用网络实验工作台</h1>
-      <div class="sub">通用接口速率监控 · 自定义多流发包器 · 实时正则 Syslog（支持 host / ip netns / docker 容器）</div>
+      <div class="sub">
+        通用接口速率监控 · 自定义多流发包器 · 实时正则 Syslog
+        <span style="margin-left:10px;opacity:.85;">| 📚 <a href="/docs/iproute2-protocols.html" target="_blank" style="color:#7ee0c6;text-decoration:none;font-weight:600;">iproute2 协议全景与扩展蓝图</a> · <a href="/docs/teamd-dev-guide.html" target="_blank" style="color:#93c5fd;text-decoration:none;">teamd 二次开发教程</a> · <a href="/docs/project-status.html" target="_blank" style="color:#93c5fd;text-decoration:none;">进展看板</a></span>
+      </div>
     </div>
     <div class="header-right">
       <div class="tpl-bar">
@@ -1002,6 +1007,13 @@ INDEX_HTML = r"""<!DOCTYPE html>
 
         <!-- Tab 4: 组装 LAG / 网桥 -->
         <div class="btab-pane" id="btab-lag">
+          <div class="row" id="teamdVerBar" style="justify-content:space-between;background:#f5f3ff;border:1px solid #d0bfff;border-radius:7px;padding:6px 10px;margin-bottom:8px;font-size:12px;">
+            <span id="teamdVerSummary" style="color:#334155;">正在检测 <code>teamd</code> 协议栈二进制版本...</span>
+            <span class="row">
+              <button type="button" id="toggleTeamdVerBtn" class="mini-btn" style="border-color:#7950f2;color:#5f3dc4;font-weight:700;">⇄ 切换版本</button>
+              <a href="/docs/teamd-dev-guide.html#sec-step5" target="_blank" style="color:#1f6feb;font-weight:600;text-decoration:none;font-size:11.5px;">📖 系统原版找回与日志排坑说明</a>
+            </span>
+          </div>
           <div class="res-table-wrap">
             <table class="res-table">
               <thead>
@@ -1743,6 +1755,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
 
       populateIfaceDropdown();
       populateCapIfaceDropdown();
+      renderTeamdVerBar();
 
       // 首次打开且本地无缓存时，若检测到 netns:sw 自动加载合理的初始监控项，否则监控本机非 lo 口
       if (monitored.length === 0) {
@@ -1769,6 +1782,65 @@ INDEX_HTML = r"""<!DOCTYPE html>
       return `<option value="${escHtml(it.ifname)}">${escHtml(it.ifname)} (${st})${escHtml(ipStr)}</option>`;
     }).join("");
   }
+
+  window.__forceReloadLogs = () => {
+    lastLogSig = "";
+    fetchLogs(true);
+  };
+
+  function renderTeamdVerBar() {
+    const info = envData && envData.teamd_info;
+    const sumEl = document.getElementById("teamdVerSummary");
+    const btn = document.getElementById("toggleTeamdVerBtn");
+    if (!info || !sumEl || !btn) return;
+
+    const sysTag = info.system_exists
+      ? `<span style="color:#0e7c66;">系统原装 <code>${escHtml(info.system_bin)}</code> 完好保留</span>`
+      : `<span style="color:#c92a2a;">未找到系统 ${escHtml(info.system_bin)}（可执行 apt install --reinstall libteam-utils 恢复）</span>`;
+
+    if (info.is_custom_active) {
+      sumEl.innerHTML = `🔧 新建 LAG 当前调用：<b style="color:#5f3dc4;">自编译私有版</b> (<code>${escHtml(info.active_bin)}</code>) · ${sysTag}`;
+      btn.textContent = "⇄ 切换为系统原装 teamd";
+      btn.disabled = !info.system_exists;
+    } else {
+      const hasCustomTip = info.custom_exists
+        ? `（检测到自编译版 <code>${escHtml(info.custom_bin)}</code> 可随时切回）`
+        : `（尚未编译私有版）`;
+      sumEl.innerHTML = `📦 新建 LAG 当前调用：<b style="color:#0b2545;">系统原装版</b> (<code>${escHtml(info.active_bin)}</code>) ${hasCustomTip}`;
+      btn.textContent = "⇄ 切换为自编译 teamd";
+      btn.disabled = !info.custom_exists;
+    }
+  }
+
+  document.getElementById("toggleTeamdVerBtn").addEventListener("click", async () => {
+    const info = envData && envData.teamd_info;
+    if (!info) return;
+    const targetCustom = !info.is_custom_active;
+    try {
+      const resp = await fetch("/api/topo/teamd-mode", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ use_custom: targetCustom })
+      });
+      const res = await resp.json();
+      if (!res.ok) return alert("切换失败: " + (res.error || ""));
+      envData.teamd_info = res;
+      envData.active_teamd = res.active_bin;
+      renderTeamdVerBar();
+      lastCrudSig = "";
+      renderCrudTables();
+      showCmdEcho(
+        `✅ 已切换新建 LAG 默认使用的 teamd -> ${res.is_custom_active ? '自编译私有版' : '系统原装版'}`,
+        [
+          `# 已同步写入本地配置 lab.env: USE_CUSTOM_TEAMD=${res.is_custom_active ? 'auto' : 'false'}`,
+          `# 当前生效二进制: ${res.active_bin}`,
+          `# 说明：已在运行中的旧 LAG 进程保持原状态不断流；如需让旧 LAG 切换版本，重建对应聚合口即可。`
+        ]
+      );
+    } catch (e) {
+      alert("请求异常: " + e);
+    }
+  });
 
   function populateCapIfaceDropdown() {
     const sc = capScopeSel.value;
@@ -2479,7 +2551,15 @@ INDEX_HTML = r"""<!DOCTYPE html>
       lastItems = data.items;
 
       if (!data.items.length) {
-        logBody.innerHTML = `<tr><td colspan="3" class="empty">当前筛选无匹配日志</td></tr>`;
+        const rotChecked = document.getElementById("rotatedChk").checked;
+        let extraHint = "";
+        if (q && !rotChecked) {
+          extraHint = `<div style="margin-top:6px;color:#93c5fd;font-size:12px;">` +
+            `💡 提示：昨日或更早的日志可能已被系统自动轮转进 <code>syslog.1</code>（且 LACP 状态机自定义埋点如 <code>[MY-LACP]</code> 仅在端口 Down/Up 状态跳变时输出）。 ` +
+            `<button type="button" class="mini-btn" style="background:#1f6feb;color:#fff;border-color:#3b82f6;margin-left:4px;" onclick="document.getElementById('rotatedChk').checked=true;window.__forceReloadLogs();">📂 一键勾选「含 syslog.1」重查</button>` +
+            `</div>`;
+        }
+        logBody.innerHTML = `<tr><td colspan="3" class="empty">当前筛选无匹配日志${extraHint}</td></tr>`;
         return;
       }
 
@@ -3862,7 +3942,16 @@ INDEX_HTML = r"""<!DOCTYPE html>
         const members = n.ifaces.filter(m => m.master === agg.ifname).map(m => m.ifname);
         const subs = n.ifaces.filter(s => s.parent_link === agg.ifname).map(s => s.ifname);
         const stHtml = agg.carrier ? `<span class="badge-up">UP</span>` : `<span class="badge-down">DOWN</span>`;
-        const kLabel = agg.kind === "team" ? "🔗 LACP 聚合口" : "🌉 二层网桥";
+        let verBadge = "";
+        if (agg.kind === "team" && envData && envData.teamd_info && envData.teamd_info.running_lags) {
+          const rInfo = envData.teamd_info.running_lags[agg.ifname];
+          if (rInfo) {
+            verBadge = rInfo.is_custom
+              ? ` <span style="background:#f3f0ff;color:#5f3dc4;border:1px solid #d0bfff;border-radius:4px;padding:0 4px;font-size:10.5px;" title="PID=${rInfo.pid} EXE=${escHtml(rInfo.exe)}">🔧自编译</span>`
+              : ` <span style="background:#f1f5f9;color:#475569;border:1px solid #cbd5e1;border-radius:4px;padding:0 4px;font-size:10.5px;" title="PID=${rInfo.pid} EXE=${escHtml(rInfo.exe)}">📦系统版</span>`;
+          }
+        }
+        const kLabel = (agg.kind === "team" ? "🔗 LACP 聚合口" : "🌉 二层网桥") + verBadge;
         const deps = [];
         if (agg.ips && agg.ips.length) deps.push(`IP:${agg.ips.join(",")}`);
         if (agg.master) deps.push(`上层归属:${agg.master}`);
@@ -4931,6 +5020,10 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 self._send_json(topo_builder.run_frr_vtysh(
                     str(body.get("scope", "")),
                     str(body.get("cli", "")),
+                ))
+            elif parsed.path == "/api/topo/teamd-mode":
+                self._send_json(lab_config.switch_teamd_version(
+                    bool(body.get("use_custom", True)),
                 ))
             elif parsed.path == "/api/topo/templates/save":
                 self._send_json(topo_builder.save_topology_template(

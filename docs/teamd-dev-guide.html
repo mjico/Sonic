@@ -73,7 +73,7 @@
 
   <section>
     <p class="note">
-      相关页面：<a href="/" target="_blank"><strong>WSL 实时网络实验台 (8765)</strong></a>　|　<a href="teamd.html">teamd 容器详解</a>　|　<a href="teamd-container-vs-app.html">容器 vs App 对比</a>　|　<a href="swss.html">SWSS 详解</a>　|　<a href="src-overview.html">src 代码结构</a>　|　<a href="project-status.html">需求与进展</a>
+      相关页面：<a href="/" target="_blank"><strong>WSL 实时网络实验台 (8765)</strong></a>　|　<a href="iproute2-protocols.html"><strong>iproute2 协议全景与扩展蓝图</strong></a>　|　<a href="teamd.html">teamd 容器详解</a>　|　<a href="teamd-container-vs-app.html">容器 vs App 对比</a>　|　<a href="swss.html">SWSS 详解</a>　|　<a href="src-overview.html">src 代码结构</a>　|　<a href="project-status.html">需求与进展</a>
     </p>
     <div class="toc">
       <span>快速跳转：</span>
@@ -397,20 +397,50 @@ bash /tmp/lacp-failover-lab.sh up1</code></pre>
 
   <!-- 第 8 节：回退与排坑 -->
   <section id="sec-step5">
-    <h2>8. Step 5：实验清理、回退系统版本与常见踩坑清单</h2>
+    <h2>8. Step 5：版本切换、找回系统原装 <code>teamd</code> 与常见踩坑清单</h2>
+
+    <div class="callout-ok" style="background:#e7f6f2;color:#0e7c66;padding:10px 14px;border-radius:8px;margin-bottom:14px;font-size:14px;">
+      <strong>核心安全机制：隔离安装，绝不覆盖系统原件！</strong><br>
+      <code>scripts/build-teamd.sh</code> 将你修改编译的私有版安装在 <code>/opt/libteam-dev/bin/teamd</code>，而 Ubuntu 系统原装的 <code>/usr/bin/teamd</code> 始终原封不动保留在系统中（可通过 <code>dpkg -V libteam-utils</code> 验证）。
+    </div>
 
     <div class="step-card">
-      <div class="step-title"><span class="step-num">5</span>清理实验拓扑 / 切回 Ubuntu 原装 <code>teamd 1.31</code></div>
+      <div class="step-title"><span class="step-num">5A</span>推荐：在「自编译版」与「系统原装版」之间自由切换（保留编译成果）</div>
+      <p style="margin:6px 0 8px;font-size:14px;color:#334155;">
+        你可以直接在 <strong>8765 Web 实验工作台 → Tab 4（组装 LACP LAG）</strong> 点击 <strong>「⇄ 切换 teamd 版本」</strong> 按钮在线切换；也可以在 WSL 终端通过 <code>lab.env</code> 切换：
+      </p>
       <div class="code-wrap">
         <button class="copy-btn" onclick="copyCode(this)">复制命令</button>
-<pre><code># 清理实验创建的 sw/peer netns 与后台 teamd 进程
-bash /tmp/lacp-failover-lab.sh clean
+<pre><code># 1. 查看当前正在运行的 teamd 进程实际加载的是哪个二进制文件
+for p in $(pgrep -x teamd); do echo "PID=$p -> $(readlink -f /proc/$p/exe)"; done
 
-# 若想切回系统自带的 /usr/bin/teamd (1.31)：
+# 2. 切换为【系统原装 /usr/bin/teamd】（不删除你编译的 /opt/libteam-dev）
+cp -n lab.env.example lab.env
+sed -i 's/^USE_CUSTOM_TEAMD=.*/USE_CUSTOM_TEAMD=false/' lab.env
+
+# 3. 随时切回【你编译的私有 /opt/libteam-dev/bin/teamd】
+sed -i 's/^USE_CUSTOM_TEAMD=.*/USE_CUSTOM_TEAMD=auto/' lab.env
+
+# 注：切换后对“新创建的 LAG”立即生效；已在跑的旧 LAG 进程需重建聚合口或重启 teamd 后生效。</code></pre>
+      </div>
+    </div>
+
+    <div class="step-card" style="margin-top:12px;">
+      <div class="step-title"><span class="step-num">5B</span>彻底删除私有编译版 / 误覆盖系统 <code>/usr/bin/teamd</code> 后的官方重装找回</div>
+      <div class="code-wrap">
+        <button class="copy-btn" onclick="copyCode(this)">复制命令</button>
+<pre><code># 情况 A：想彻底移除私有编译目录，完全退回纯系统环境
+rm -rf /opt/libteam-dev
+
+# 情况 B：仅在当前终端会话临时切回系统默认 PATH
 unset LD_LIBRARY_PATH
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 hash -r
-which teamd &amp;&amp; teamd --version</code></pre>
+which teamd &amp;&amp; teamd --version
+
+# 情况 C（兜底恢复）：万一手动 cp 覆盖或误删了系统 /usr/bin/teamd，从 Ubuntu 官方源一键重装找回原件
+apt-get update &amp;&amp; apt-get install --reinstall -y libteam-utils libteam5
+dpkg -V libteam-utils &amp;&amp; echo "系统原装 /usr/bin/teamd 校验完好！"</code></pre>
       </div>
     </div>
 
@@ -418,24 +448,24 @@ which teamd &amp;&amp; teamd --version</code></pre>
     <table>
       <tr><th>现象</th><th>根因</th><th>解决办法</th></tr>
       <tr>
-        <td>编译报错 <code>\r: command not found</code> 或宏换行异常</td>
-        <td>Windows 保存文件带了 CRLF (<code>\r\n</code>)</td>
-        <td>同步到 <code>/root/src/libteam</code> 时务必用 <code>tr -d '\r' &lt; 源文件 &gt; 目标文件</code> 剥离回车符。</td>
+        <td>拓扑里明明有 LACP 在跑，但日志搜不到 <code>[MY-LACP]</code>（误以为 <code>teamd</code> 被还原了）</td>
+        <td>① <strong>跨天日志轮转</strong>：昨天建 LAG 时的入组日志已被 Ubuntu <code>logrotate</code> 移入 <code>/var/log/syslog.1</code>；<br>② <strong>稳态不刷屏</strong>：<code>lacp_port_agg_select</code> 与状态迁移日志只在端口状态跳变时打印，稳态每秒只打 <code>0x3F</code>。</td>
+        <td>① 先用 <code>readlink -f /proc/$(pgrep -n teamd)/exe</code> 确认进程仍是 <code>/opt/libteam-dev/bin/teamd</code>；<br>② 在 Web 日志栏勾选 <strong>「含 syslog.1」</strong> 即可看到历史入组日志；<br>③ 在监控面板对任意成员口点一次 <strong>「设为 Down → 设为 Up」</strong> 即可实时打出新的 <code>[MY-LACP]</code>！</td>
       </tr>
       <tr>
-        <td>改了代码重编了，但 syslog 里没出现新日志</td>
-        <td>① 旧 <code>teamd</code> 守护进程没杀掉还在跑；或 ② 当前终端没 <code>export PATH=/opt/libteam-dev/bin:$PATH</code> 调到了 <code>/usr/bin/teamd</code></td>
-        <td>先 <code>killall teamd</code>，再检查 <code>which teamd</code>，用 <code>readlink -f /proc/$(pgrep -n teamd)/exe</code> 确认运行中进程的真实路径。</td>
+        <td>编译报错 <code>\r: command not found</code> 或宏换行异常</td>
+        <td>Windows 保存文件带了 CRLF (<code>\r\n</code>)</td>
+        <td>同步到 <code>/root/src/libteam</code> 时务必用 <code>tr -d '\r' &lt; 源文件 &gt; 目标文件</code> 剥离回车符（<code>build-teamd.sh</code> 已自动处理）。</td>
+      </tr>
+      <tr>
+        <td>改了代码重编了，但新建后仍没出现最新修改的日志</td>
+        <td>① 旧 <code>teamd</code> 守护进程没杀掉还在跑旧镜像；或 ② <code>USE_CUSTOM_TEAMD=false</code> 锁在了系统版</td>
+        <td>重建对应 LAG（或先 <code>killall teamd</code>），并在 Web 实验台 Tab 4 确认版本栏显示为「🔧 自编译版」。</td>
       </tr>
       <tr>
         <td>用了 <code>teamd_log_dbg</code> 却在 syslog 看不到</td>
         <td><code>teamd_log_dbg</code> 只有在启动命令传了 <code>-g</code> 参数时才输出，且受 rsyslog 过滤级别影响</td>
         <td>关键协议状态迁移建议用 <code>teamd_log_info(...)</code>（对应 <code>LOG_INFO</code>），无需 <code>-g</code> 也会稳定写入 <code>/var/log/syslog</code>。</td>
-      </tr>
-      <tr>
-        <td>Web 实验台页面点「新建 LAG」时跑的还是旧版 <code>teamd</code></td>
-        <td><code>wsl-syslog-web.py</code> 启动时的环境变量里未包含 <code>/opt/libteam-dev/bin</code></td>
-        <td>带 <code>PATH=/opt/libteam-dev/bin:$PATH LD_LIBRARY_PATH=/opt/libteam-dev/lib</code> 重启一次 <code>wsl-syslog-web.py</code>（当前已为你配置好）。</td>
       </tr>
     </table>
   </section>
