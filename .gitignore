@@ -17,3 +17,7 @@ templates/topologies/_auto_backup_before_clear.*
 # 本机私有环境覆盖配置（模板见 lab.env.example）
 lab.env
 
+# 独立发行压缩包输出目录（由 scripts/pack-workbench.py 一键生成）
+dist/
+
+
