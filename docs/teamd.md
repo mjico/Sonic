@@ -192,6 +192,15 @@ orchagent 的 PortsOrch 只认这些 APPL_DB 表，据此调 SAI `create_lag` / 
 | tlm_teamd | `D:\AI_Proj\Sonic\src\sonic-swss\tlm_teamd\` |
 | LACP 状态机 | `D:\AI_Proj\Sonic\src\libteam\teamd\teamd_runner_lacp.c` |
 | teamdctl | `D:\AI_Proj\Sonic\src\libteam\utils\teamdctl.c` |
-| 实验 A 编译出的 teamd | WSL `/opt/libteam-dev/bin/teamd`（1.32）；容器里是 `/usr/bin/teamd` |
+| 实验 A 编译出的 teamd | WSL `/opt/libteam-dev/bin/teamd`（1.32）；WSL 系统原装与容器里均为 `/usr/bin/teamd` |
 
-WSL 同一份：把盘符换成 `/mnt/d/AI_Proj/Sonic/...`。改协议并验证用实验手册第 8 节，不要在 Windows 那份 libteam 上编译。
+WSL 同一份：把盘符换成 `/mnt/d/AI_Proj/Sonic/...`。改协议并验证见 `docs/teamd-dev-guide.html`，不要直接在 Windows 挂载盘上跑 autotools 编译。
+
+## 12. WSL 本机双版本共存、切换与日志排坑
+
+- **双版本隔离共存**：`scripts/build-teamd.sh` 将自编译版安装至 `/opt/libteam-dev/bin/teamd`，不会覆盖 Ubuntu 原装的 `/usr/bin/teamd`（万一误覆盖可通过 `apt-get install --reinstall -y libteam-utils libteam5` 一键找回原件）。
+- **查看与切换版本**：可在 `8765` Web 实验工作台的 **Tab 4（组装 LACP LAG）** 顶部直接点击「⇄ 切换版本」，并在表格中查看每个运行中 LAG 实际加载的是 `🔧自编译` 还是 `📦系统版`；也可通过 `lab.env` 中的 `USE_CUSTOM_TEAMD=auto|false` 控制。
+- **自定义埋点日志（如 `[MY-LACP]`）排查**：状态机选路/状态迁移日志仅在端口发生 `Down/Up` 跳变时打印（稳态每秒仅打 `0x3F`）；若查找前一日建立 LAG 时的入组日志，需在日志栏勾选 **「含 syslog.1」**。
+
+完整切换命令、`/proc/<pid>/exe` 核查方法与踩坑速查表见：`docs/teamd-dev-guide.html#sec-step5`（第 8 节：版本切换、找回系统原装 `teamd` 与常见踩坑清单）。
+

@@ -37,7 +37,7 @@
   </header>
 
   <section>
-    <p class="note">相关页面：<a href="teamd-dev-guide.html"><strong>teamd 二次开发实战教程</strong></a>　<a href="teamd-container-vs-app.html">容器 vs App 对比</a>　<a href="swss.html">SWSS 详解</a>　<a href="src-overview.html">src 代码结构</a>　<a href="lag-lab.md">实验手册</a>　<a href="project-status.html">需求与进展</a>　同内容 Markdown：<a href="teamd.md">teamd.md</a></p>
+    <p class="note"><a href="index.html"><strong>🏠 总导航主页</strong></a>　<a href="teamd-dev-guide.html"><strong>teamd 二次开发实战教程</strong></a>　<a href="teamd-container-vs-app.html">容器 vs App 对比</a>　<a href="swss.html">SWSS 详解</a>　<a href="src-overview.html">src 代码结构</a>　<a href="lag-lab.md">实验手册</a>　<a href="project-status.html">需求与进展</a>　同内容 Markdown：<a href="teamd.md">teamd.md</a></p>
   </section>
 
   <section>
@@ -241,9 +241,19 @@ teamdctl PortChannel0001 port remove Ethernet0</pre>
       <tr><td>tlm_teamd</td><td><code>D:\AI_Proj\Sonic\src\sonic-swss\tlm_teamd\</code></td></tr>
       <tr><td>LACP 状态机</td><td><code>D:\AI_Proj\Sonic\src\libteam\teamd\teamd_runner_lacp.c</code></td></tr>
       <tr><td>teamdctl</td><td><code>D:\AI_Proj\Sonic\src\libteam\utils\teamdctl.c</code></td></tr>
-      <tr><td>实验 A 编译出的 teamd</td><td>WSL <code>/opt/libteam-dev/bin/teamd</code>（1.32）；容器里是 <code>/usr/bin/teamd</code></td></tr>
+      <tr><td>实验 A 编译出的 teamd</td><td>WSL <code>/opt/libteam-dev/bin/teamd</code>（1.32）；WSL 系统原装与容器里均为 <code>/usr/bin/teamd</code></td></tr>
     </table>
-    <p>WSL 同一份：把盘符换成 <code>/mnt/d/AI_Proj/Sonic/...</code>。改协议并验证用实验手册第 8 节，不要在 Windows 那份 libteam 上编译。</p>
+    <p>WSL 同一份：把盘符换成 <code>/mnt/d/AI_Proj/Sonic/...</code>。改协议并验证见 <a href="teamd-dev-guide.html">teamd 二次开发实战教程</a>，不要直接在 Windows 挂载盘上跑 autotools 编译。</p>
+  </section>
+
+  <section id="dual-version">
+    <h2>12. WSL 本机双版本共存、切换与日志排坑</h2>
+    <ul>
+      <li><strong>双版本隔离共存</strong>：<code>scripts/build-teamd.sh</code> 将自编译版安装至 <code>/opt/libteam-dev/bin/teamd</code>，不会覆盖 Ubuntu 原装的 <code>/usr/bin/teamd</code>（万一误覆盖可通过 <code>apt-get install --reinstall -y libteam-utils libteam5</code> 一键找回原件）。</li>
+      <li><strong>查看与切换版本</strong>：可在 <code>8765</code> Web 实验工作台的 <strong>Tab 4（组装 LACP LAG）</strong> 顶部直接点击「⇄ 切换版本」，并在表格中查看每个运行中 LAG 实际加载的是 <code>🔧自编译</code> 还是 <code>📦系统版</code>；也可通过 <code>lab.env</code> 中的 <code>USE_CUSTOM_TEAMD=auto|false</code> 控制。</li>
+      <li><strong>自定义埋点日志（如 <code>[MY-LACP]</code>）排查</strong>：状态机选路/状态迁移日志仅在端口发生 <code>Down/Up</code> 跳变时打印（稳态每秒仅打 <code>0x3F</code>）；若查找前一日建立 LAG 时的入组日志，需在日志栏勾选 <strong>「含 syslog.1」</strong>。</li>
+    </ul>
+    <p class="note" style="margin-top:10px;">完整切换命令、<code>/proc/&lt;pid&gt;/exe</code> 核查方法与踩坑速查表见：<a href="teamd-dev-guide.html#sec-step5"><strong>teamd-dev-guide.html 第 8 节（版本切换、找回系统原装 teamd 与常见踩坑清单）</strong></a>。</p>
   </section>
 </main>
 </body>
