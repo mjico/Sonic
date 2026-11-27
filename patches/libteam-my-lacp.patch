@@ -1,0 +1,46 @@
+diff --git a/teamd/teamd_runner_lacp.c b/teamd/teamd_runner_lacp.c
+index ea09ae4..cf2bab0 100644
+--- a/teamd/teamd_runner_lacp.c
++++ b/teamd/teamd_runner_lacp.c
+@@ -682,6 +682,15 @@ static void lacp_port_agg_select(struct lacp_port *lacp_port)
+ 		lacp_switch_agg_lead(agg_lead, lacp_port);
+ 	teamd_log_dbg(lacp_port->ctx, "%s: LACP port selected into aggregator %u",
+ 		      lacp_port->tdport->ifname, lacp_port_agg_id(lacp_port));
++	teamd_log_info("[MY-LACP] lag=%s port=%s SELECTED into agg_id=%u (partner_mac=%02x:%02x:%02x:%02x:%02x:%02x, partner_key=%u, partner_port=%u)",
++		       lacp_port->ctx->team_devname,
++		       lacp_port->tdport->ifname,
++		       lacp_port_agg_id(lacp_port),
++		       lacp_port->partner.system[0], lacp_port->partner.system[1],
++		       lacp_port->partner.system[2], lacp_port->partner.system[3],
++		       lacp_port->partner.system[4], lacp_port->partner.system[5],
++		       ntohs(lacp_port->partner.key),
++		       ntohs(lacp_port->partner.port));
+ }
+ 
+ static struct lacp_port *lacp_find_new_agg_lead(struct lacp_port *old_agg_lead)
+@@ -706,6 +715,10 @@ static void lacp_port_agg_unselect(struct lacp_port *lacp_port)
+ 	teamd_log_dbg(lacp_port->ctx, "%s: Unselecting LACP port", lacp_port->tdport->ifname);
+ 	teamd_log_dbg(lacp_port->ctx, "%s: LACP port unselected from aggregator %u",
+ 		      lacp_port->tdport->ifname, lacp_port_agg_id(lacp_port));
++	teamd_log_info("[MY-LACP] lag=%s port=%s UNSELECTED from agg_id=%u",
++		       lacp_port->ctx->team_devname,
++		       lacp_port->tdport->ifname,
++		       lacp_port_agg_id(lacp_port));
+ 	lacp_port->agg_lead = NULL;
+ 	if (lacp_port == agg_lead) {
+ 		/* In case currently unselected port is aggregator lead lead,
+@@ -1078,6 +1091,14 @@ static int lacp_port_set_state(struct lacp_port *lacp_port,
+ 		       lacp_port->tdport->ifname,
+ 		       lacp_port_state_name[lacp_port->state],
+ 		       lacp_port_state_name[new_state]);
++	teamd_log_info("[MY-LACP] lag=%s port=%s state=\"%s\"->\"%s\" actor_key=%u partner_key=%u partner_state=0x%02x",
++		       lacp_port->ctx->team_devname,
++		       lacp_port->tdport->ifname,
++		       lacp_port_state_name[lacp_port->state],
++		       lacp_port_state_name[new_state],
++		       ntohs(lacp_port->actor.key),
++		       ntohs(lacp_port->partner.key),
++		       lacp_port->partner.state);
+ 	lacp_port->state = new_state;
+ 
+ 	err = lacp_port_agg_update(lacp_port);
