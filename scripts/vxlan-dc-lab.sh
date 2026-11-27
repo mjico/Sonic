@@ -1,11 +1,17 @@
 #!/bin/bash
-# 数据中心典型 Overlay 场景模板：双 Leaf 跨三层 VXLAN 大二层互通 (Underlay 路由 + Bridge + VNI 100)
-# 拓扑：
-#   netns:vm1 (10.100.0.1/24) ── [leaf1: br0 + vxlan100 (VTEP 1.1.1.1)] ══(172.16.1.0/30)══ [spine: 纯三层路由] ══(172.16.2.0/30)══ [leaf2: br0 + vxlan100 (VTEP 2.2.2.2)] ── netns:vm2 (10.100.0.2/24)
-# 特点：
-#   1. 节点命名为 vm1 / leaf1 / spine / leaf2 / vm2，绝不误删用户现有的 sw / peer / test 等自定义拓扑节点；
-#   2. spine 仅做纯三层 IP 转发 (1.1.1.1/32 <-> 2.2.2.2/32)，完全不感知内层 10.100.0.0/24；
-#   3. Underlay 链路设置 MTU 1550，容纳外层 50 字节 VXLAN 封装头，使内层业务保持标准 1500 MTU 不分片。
+# 数据中心典型 Spine-Leaf Overlay 模板：2 Spine × 3 Leaf × 3 Host 跨三层 ECMP + VXLAN (VNI 100) 大二层互通
+# 拓扑结构 (标准三层 Clos 架构)：
+#                 [spine1 (L3 ECMP)]               [spine2 (L3 ECMP)]
+#                   /      |      \                  /      |      \
+#        [leaf1 VTEP 1.1.1.1]   [leaf2 VTEP 2.2.2.2]   [leaf3 VTEP 3.3.3.3]
+#          (br0 + vxlan100)       (br0 + vxlan100)       (br0 + vxlan100)
+#                 |                      |                      |
+#        [host1 10.100.0.1/24]  [host2 10.100.0.2/24]  [host3 10.100.0.3/24]
+#
+# 技术亮点：
+#   1. Underlay：每个 Leaf 双上联 Spine1 与 Spine2，开启 ECMP 四层哈希 (fib_multipath_hash_policy=1)，MTU 1550；
+#   2. Overlay ：3 个 Leaf 通过 Bridge FDB 头端复制 (Head-End Replication: 00:00:00:00:00:00) + 动态 MAC 学习组建跨三层 VNI 100 大二层广播域；
+#   3. 业务主机：host1 / host2 / host3 同处 10.100.0.0/24 子网，无需配网关即可任意互访，且多流发包自动在双 Spine 间均衡分担。
 
 set -euo pipefail
 
@@ -18,10 +24,11 @@ fi
 modprobe bridge 2>/dev/null || true
 modprobe vxlan 2>/dev/null || true
 
-VXLAN_NODES=(vm1 leaf1 spine leaf2 vm2)
+VXLAN_NODES=(spine1 spine2 leaf1 leaf2 leaf3 host1 host2 host3)
+LEGACY_VXLAN_NODES=(vm1 vm2 spine)
 
 clean_all() {
-  for ns in "${VXLAN_NODES[@]}"; do
+  for ns in "${VXLAN_NODES[@]}" "${LEGACY_VXLAN_NODES[@]}"; do
     if ip netns list | awk '{print $1}' | grep -qx "$ns"; then
       pids=$(ip netns pids "$ns" 2>/dev/null || true)
       [ -n "$pids" ] && kill $pids 2>/dev/null || true
@@ -34,89 +41,99 @@ clean_all() {
 cmd="${1:-setup}"
 if [ "$cmd" = "clean" ]; then
   clean_all
-  echo "[OK] 已清理 VXLAN Overlay 实验节点 (vm1, leaf1, spine, leaf2, vm2)。"
+  echo "[OK] 已清理 2-Spine × 3-Leaf × 3-Host VXLAN 实验节点。"
   exit 0
 fi
 
 clean_all
-logger -t TOPO_BUILD ">>> [模板构建] 开始搭建双 Leaf 跨三层 VXLAN (VNI 100) 大二层互通拓扑..."
+logger -t TOPO_BUILD ">>> [模板构建] 开始搭建 2-Spine × 3-Leaf × 3-Host 跨三层 ECMP + VXLAN (VNI 100) 数据中心拓扑..."
 
-# 1. 创建 5 个网络命名空间并拉起回环口
+# 1. 创建 8 个网络命名空间并拉起回环口
 for ns in "${VXLAN_NODES[@]}"; do
   ip netns add "$ns"
   ip netns exec "$ns" ip link set lo up
 done
 
-# 2. 创建物理连线 (veth pairs)：主机接入线 + Leaf-Spine Underlay 三层互联线
-ip link add vm1-eth0 type veth peer name leaf1-ac0
-ip link set vm1-eth0 netns vm1
-ip link set leaf1-ac0 netns leaf1
+# 2. 创建 Clos 全互联 Underlay 线缆 (2 Spine × 3 Leaf = 6 条) + 主机接入线缆 (3 条)
+for s in 1 2; do
+  for l in 1 2 3; do
+    ip link add "s${s}-l${l}" type veth peer name "l${l}-s${s}"
+    ip link set "s${s}-l${l}" netns "spine${s}"
+    ip link set "l${l}-s${s}" netns "leaf${l}"
+  done
+done
 
-ip link add leaf1-ul0 type veth peer name spine-eth1
-ip link set leaf1-ul0 netns leaf1
-ip link set spine-eth1 netns spine
+for i in 1 2 3; do
+  ip link add "l${i}-h${i}" type veth peer name "host${i}-eth0"
+  ip link set "l${i}-h${i}" netns "leaf${i}"
+  ip link set "host${i}-eth0" netns "host${i}"
+done
 
-ip link add spine-eth2 type veth peer name leaf2-ul0
-ip link set spine-eth2 netns spine
-ip link set leaf2-ul0 netns leaf2
-
-ip link add leaf2-ac0 type veth peer name vm2-eth0
-ip link set leaf2-ac0 netns leaf2
-ip link set vm2-eth0 netns vm2
-
-# 3. 配置 Underlay 三层网络 (MTU 1550 预留 50B VXLAN 封装开销) 与静态路由
-for rns in leaf1 spine leaf2; do
+# 3. 开启 Spine / Leaf 三层路由转发、ECMP 四层哈希与宽松反向路径校验
+for rns in spine1 spine2 leaf1 leaf2 leaf3; do
   ip netns exec "$rns" sysctl -w net.ipv4.ip_forward=1 >/dev/null
+  ip netns exec "$rns" sysctl -w net.ipv4.fib_multipath_hash_policy=1 >/dev/null
   ip netns exec "$rns" sysctl -w net.ipv4.conf.all.rp_filter=0 >/dev/null
   ip netns exec "$rns" sysctl -w net.ipv4.conf.default.rp_filter=0 >/dev/null
 done
 
-# Leaf1 VTEP (1.1.1.1/32) <-> Spine (172.16.1.0/30)
-ip netns exec leaf1 ip addr replace 1.1.1.1/32 dev lo
-ip netns exec leaf1 ip link set dev leaf1-ul0 mtu 1550 up
-ip netns exec leaf1 ip addr replace 172.16.1.2/30 dev leaf1-ul0
-ip netns exec leaf1 ip route replace 2.2.2.2/32 via 172.16.1.1 dev leaf1-ul0
+# 4. 配置双 Spine 接口地址 (172.16.<spine><leaf>.1/30, MTU 1550) 与指向 3 个 VTEP 的静态路由
+for s in 1 2; do
+  ip netns exec "spine${s}" ip addr replace "10.255.0.1${s}/32" dev lo
+  for l in 1 2 3; do
+    ip netns exec "spine${s}" ip link set dev "s${s}-l${l}" mtu 1550 up
+    ip netns exec "spine${s}" ip addr replace "172.16.${s}${l}.1/30" dev "s${s}-l${l}"
+    ip netns exec "spine${s}" ip route replace "${l}.${l}.${l}.${l}/32" via "172.16.${s}${l}.2" dev "s${s}-l${l}"
+  done
+done
 
-# Spine 核心三层转发 (打通两侧 VTEP Loopback 1.1.1.1 <-> 2.2.2.2)
-ip netns exec spine ip link set dev spine-eth1 mtu 1550 up
-ip netns exec spine ip addr replace 172.16.1.1/30 dev spine-eth1
-ip netns exec spine ip link set dev spine-eth2 mtu 1550 up
-ip netns exec spine ip addr replace 172.16.2.1/30 dev spine-eth2
-ip netns exec spine ip route replace 1.1.1.1/32 via 172.16.1.2 dev spine-eth1
-ip netns exec spine ip route replace 2.2.2.2/32 via 172.16.2.2 dev spine-eth2
+# 5. 配置 3 个 Leaf 的 VTEP Loopback、双上联接口与跨 Spine1/Spine2 的等价多路径 (ECMP) 路由
+for l in 1 2 3; do
+  vtep="${l}.${l}.${l}.${l}"
+  ip netns exec "leaf${l}" ip addr replace "${vtep}/32" dev lo
+  for s in 1 2; do
+    ip netns exec "leaf${l}" ip link set dev "l${l}-s${s}" mtu 1550 up
+    ip netns exec "leaf${l}" ip addr replace "172.16.${s}${l}.2/30" dev "l${l}-s${s}"
+  done
+  for peer_l in 1 2 3; do
+    if [ "$peer_l" != "$l" ]; then
+      peer_vtep="${peer_l}.${peer_l}.${peer_l}.${peer_l}"
+      ip netns exec "leaf${l}" ip route replace "${peer_vtep}/32" \
+        nexthop via "172.16.1${l}.1" dev "l${l}-s1" weight 1 \
+        nexthop via "172.16.2${l}.1" dev "l${l}-s2" weight 1
+    fi
+  done
+done
 
-# Leaf2 VTEP (2.2.2.2/32) <-> Spine (172.16.2.0/30)
-ip netns exec leaf2 ip addr replace 2.2.2.2/32 dev lo
-ip netns exec leaf2 ip link set dev leaf2-ul0 mtu 1550 up
-ip netns exec leaf2 ip addr replace 172.16.2.2/30 dev leaf2-ul0
-ip netns exec leaf2 ip route replace 1.1.1.1/32 via 172.16.2.1 dev leaf2-ul0
+# 6. 在 3 个 Leaf 上创建二层网桥 br0 + VXLAN 隧道口 vxlan100 (VNI 100)，并写入多 VTEP 头端复制 (HER) FDB 表项
+for l in 1 2 3; do
+  vtep="${l}.${l}.${l}.${l}"
+  ip netns exec "leaf${l}" ip link add name br0 type bridge
+  ip netns exec "leaf${l}" ip link set dev br0 up
+  ip netns exec "leaf${l}" ip link set dev "l${l}-h${l}" master br0
+  ip netns exec "leaf${l}" ip link set dev "l${l}-h${l}" up
 
-# 4. 在 Leaf1 / Leaf2 上创建二层网桥 br0 与 VXLAN 隧道口 vxlan100 (VNI 100, UDP 4789)
-ip netns exec leaf1 ip link add name br0 type bridge
-ip netns exec leaf1 ip link set dev br0 up
-ip netns exec leaf1 ip link set dev leaf1-ac0 master br0
-ip netns exec leaf1 ip link set dev leaf1-ac0 up
-ip netns exec leaf1 ip link add vxlan100 type vxlan id 100 local 1.1.1.1 remote 2.2.2.2 dstport 4789
-ip netns exec leaf1 ip link set dev vxlan100 master br0
-ip netns exec leaf1 ip link set dev vxlan100 up
+  ip netns exec "leaf${l}" ip link add vxlan100 type vxlan id 100 local "$vtep" dstport 4789
+  ip netns exec "leaf${l}" ip link set dev vxlan100 master br0
+  ip netns exec "leaf${l}" ip link set dev vxlan100 up
 
-ip netns exec leaf2 ip link add name br0 type bridge
-ip netns exec leaf2 ip link set dev br0 up
-ip netns exec leaf2 ip link set dev leaf2-ac0 master br0
-ip netns exec leaf2 ip link set dev leaf2-ac0 up
-ip netns exec leaf2 ip link add vxlan100 type vxlan id 100 local 2.2.2.2 remote 1.1.1.1 dstport 4789
-ip netns exec leaf2 ip link set dev vxlan100 master br0
-ip netns exec leaf2 ip link set dev vxlan100 up
+  for peer_l in 1 2 3; do
+    if [ "$peer_l" != "$l" ]; then
+      ip netns exec "leaf${l}" bridge fdb append 00:00:00:00:00:00 dev vxlan100 dst "${peer_l}.${peer_l}.${peer_l}.${peer_l}"
+    fi
+  done
+done
 
-# 5. 配置两端业务主机 VM1 / VM2（处于同一大二层子网 10.100.0.0/24，无需配置网关即可跨三层二层直通）
-ip netns exec vm1 ip link set dev vm1-eth0 up
-ip netns exec vm1 ip addr replace 10.100.0.1/24 dev vm1-eth0
+# 7. 配置 3 台业务主机 IP (同处大二层子网 10.100.0.0/24)
+for i in 1 2 3; do
+  ip netns exec "host${i}" ip link set dev "host${i}-eth0" up
+  ip netns exec "host${i}" ip addr replace "10.100.0.${i}/24" dev "host${i}-eth0"
+done
 
-ip netns exec vm2 ip link set dev vm2-eth0 up
-ip netns exec vm2 ip addr replace 10.100.0.2/24 dev vm2-eth0
+# 预热三台主机之间的 ARP 与 VXLAN 动态 MAC 转发表
+ip netns exec host1 ping -c 1 -W 2 10.100.0.2 >/dev/null 2>&1 || true
+ip netns exec host1 ping -c 1 -W 2 10.100.0.3 >/dev/null 2>&1 || true
+ip netns exec host2 ping -c 1 -W 2 10.100.0.3 >/dev/null 2>&1 || true
 
-# 触发一次跨隧道 Ping，预热 ARP 与 Bridge/VXLAN FDB 转发表
-ip netns exec vm1 ping -c 1 -W 2 10.100.0.2 >/dev/null 2>&1 || true
-
-logger -t TOPO_BUILD ">>> [模板就绪] VXLAN VNI 100 跨三层大二层拓扑搭建完成 (vm1 10.100.0.1 <-> vm2 10.100.0.2)"
-echo "[OK] 双 Leaf 跨三层 VXLAN (VNI 100) 拓扑就绪：vm1(10.100.0.1) <-> leaf1(1.1.1.1) == spine == leaf2(2.2.2.2) <-> vm2(10.100.0.2)"
+logger -t TOPO_BUILD ">>> [模板就绪] 2-Spine × 3-Leaf × 3-Host 跨三层 ECMP + VXLAN (VNI 100) 拓扑搭建完成"
+echo "[OK] 2-Spine × 3-Leaf × 3-Host 数据中心 VXLAN (VNI 100) 拓扑就绪：host1(10.100.0.1) / host2(10.100.0.2) / host3(10.100.0.3)"

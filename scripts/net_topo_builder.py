@@ -308,6 +308,19 @@ def discover_topology() -> dict:
                                 vlan_summary = f"Hyb V{all_v}"
 
                     iface_ips = [ip for ip in addr_map.get(ifn, []) if not (ifn == "lo" and ip.startswith("127."))]
+                    vx_fdb_dsts: list[str] = []
+                    if kind == "vxlan" and not ldata.get("remote"):
+                        try:
+                            fp = subprocess.run(
+                                prefix + ["bridge", "-j", "fdb", "show", "dev", ifn],
+                                capture_output=True, text=True, timeout=1.5,
+                            )
+                            if fp.returncode == 0 and fp.stdout.strip():
+                                for fe in loads_ip_json(fp.stdout):
+                                    if fe.get("mac") == "00:00:00:00:00:00" and fe.get("dst"):
+                                        vx_fdb_dsts.append(fe["dst"])
+                        except Exception:
+                            pass
                     n["ifaces"].append({
                         "ifname": ifn,
                         "ifindex": item.get("ifindex"),
@@ -321,6 +334,7 @@ def discover_topology() -> dict:
                         "vrf_table": vrf_table,
                         "vxlan_remote": ldata.get("remote", "") if kind == "vxlan" else "",
                         "vxlan_local": ldata.get("local", "") if kind == "vxlan" else "",
+                        "vxlan_fdb_dsts": vx_fdb_dsts,
                         "vlan_filtering": vlan_filtering,
                         "bridge_vlans": bvlans,
                         "vlan_summary": vlan_summary,
@@ -1428,13 +1442,17 @@ def create_adv_link(scope: str, kind: str, body: dict) -> dict:
         cidr = (body.get("cidr") or "").strip()
 
         subprocess.run(["modprobe", "vxlan"], capture_output=True)
-        emit_topo_log(f">>> [VXLAN隧道] {scope}/{ifname} VNI={vni} local={local_ip} remote={remote_ip or 'any'}")
+        remote_list = [_check_ip(x) for x in re.split(r"[,;\s]+", remote_ip) if x.strip()] if remote_ip else []
+        emit_topo_log(f">>> [VXLAN隧道] {scope}/{ifname} VNI={vni} local={local_ip} remote={','.join(remote_list) or 'any'}")
         subprocess.run(prefix + ["ip", "link", "del", "dev", ifname], capture_output=True)
         cmd = prefix + ["ip", "link", "add", ifname, "type", "vxlan", "id", str(vni), "local", local_ip, "dstport", str(dstport)]
-        if remote_ip:
-            cmd += ["remote", _check_ip(remote_ip)]
+        if len(remote_list) == 1:
+            cmd += ["remote", remote_list[0]]
         run_checked(cmd, cmds)
         run_checked(prefix + ["ip", "link", "set", "dev", ifname, "up"], cmds)
+        if len(remote_list) > 1:
+            for rip in remote_list:
+                run_checked(prefix + ["bridge", "fdb", "append", "00:00:00:00:00:00", "dev", ifname, "dst", rip], cmds)
         if bridge_master:
             br = _check_name(bridge_master, "网桥名")
             run_checked(prefix + ["ip", "link", "set", "dev", ifname, "master", br], cmds)
@@ -1959,6 +1977,8 @@ def export_topology_script(only_nodes: list[str] | None = None) -> str:
                 lines.append(f"{pfx}ip link set dev {ifn} mtu {int(iface['mtu'])}")
             if iface["admin_up"] and iface.get("slave_kind") != "team":
                 lines.append(f"{pfx}ip link set dev {ifn} up")
+            for fdst in iface.get("vxlan_fdb_dsts") or []:
+                lines.append(f"{pfx}bridge fdb append 00:00:00:00:00:00 dev {ifn} dst {shlex.quote(fdst)}")
             if iface.get("bridge_vlans") and iface.get("master"):
                 lines.append(f"{pfx}bridge vlan del vid 1 dev {ifn} 2>/dev/null || true")
                 for bv in iface["bridge_vlans"]:

@@ -449,8 +449,8 @@ def run_template_init(template_id: str, clear_first: bool = False, current_ui_st
     elif template_id == "vxlan_dc":
         if not os.path.exists(LAB_VXLAN_SCRIPT):
             raise RuntimeError(f"未找到脚本: {LAB_VXLAN_SCRIPT}")
-        emit_lab_log("LAB_ACTION", ">>> [模板初始化] 正在构建双 Leaf 跨三层 VXLAN (Underlay 路由 + Bridge + VNI 100) 大二层互通拓扑...")
-        res = topo_builder.run_script_with_trace(LAB_VXLAN_SCRIPT, "setup", timeout=30.0)
+        emit_lab_log("LAB_ACTION", ">>> [模板初始化] 正在构建数据中心 2-Spine × 3-Leaf × 3-Host 跨三层 ECMP + VXLAN (VNI 100) 拓扑...")
+        res = topo_builder.run_script_with_trace(LAB_VXLAN_SCRIPT, "setup", timeout=35.0)
     else:
         raise ValueError(f"未知初始化模板: {template_id}")
 
@@ -644,7 +644,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
     button.btn-live.on { background: #e7f6f2; border-color: var(--teal); color: var(--teal); font-weight: 600; }
 
     /* 拓扑与网络搭建面板 */
-    .topo-canvas-wrap { background: #f8fafc; background-image: radial-gradient(#cbd5e1 1px, transparent 1px); background-size: 20px 20px; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; position: relative; height: 380px; min-height: 220px; resize: vertical; cursor: grab; }
+    .topo-canvas-wrap { background: #f8fafc; background-image: radial-gradient(#cbd5e1 1px, transparent 1px); background-size: 20px 20px; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; position: relative; height: 460px; min-height: 220px; resize: vertical; cursor: grab; }
     .topo-canvas-wrap.panning { cursor: grabbing; }
     .topo-svg { display: block; width: 100%; height: 100%; user-select: none; }
     .topo-node-hdr { cursor: grab; }
@@ -822,7 +822,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
         <span>快速配置模板：</span>
         <select id="tplSelect">
           <option value="">-- 自定义（当前自由配置） --</option>
-          <option value="vxlan_dc">模板：三层Overlay（双Leaf跨三层VXLAN大二层 · VNI 100）</option>
+          <option value="vxlan_dc">模板：数据中心VXLAN（2-Spine × 3-Leaf × 3-Host · ECMP+VNI100）</option>
           <option value="l2_dc_vlan">模板：二层数据中心（双交换机 LACP Trunk + VLAN 10/20）</option>
           <option value="lab_a_multi">模板：实验 A（sw ↔ peer 双线 LAG · 32流负载均衡）</option>
           <option value="lab_a_single">模板：实验 A（单流对照 · 1条流固定走单线）</option>
@@ -832,7 +832,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
         <button id="applyTplBtn" class="primary" title="一键搭建所选模板的真实网络拓扑 + 拓扑图连线排版 + 监控卡片 + 发流配置（若已有实验节点会先提示是否清空备份）">🚀 加载配置并搭拓扑</button>
         <button id="initLabABtn" title="一键搭建实验 A (sw <-> peer 双线 LACP)">重建实验A拓扑</button>
         <button id="initL2VlanBtn" class="teal" title="一键搭建 sw1/sw2 双交换机 LACP Trunk + VLAN 10/20 四台服务器拓扑">⚡ 一键搭建二层VLAN拓扑</button>
-        <button id="initVxlanBtn" style="background:#4f46e5;color:#fff;border-color:#4338ca;" title="一键搭建 vm1 ── leaf1(VTEP 1.1.1.1) ══ spine(纯三层路由) ══ leaf2(VTEP 2.2.2.2) ── vm2 跨三层 VXLAN VNI 100 大二层互通拓扑">🚇 一键搭建VXLAN拓扑</button>
+        <button id="initVxlanBtn" style="background:#4f46e5;color:#fff;border-color:#4338ca;" title="一键搭建数据中心 2-Spine × 3-Leaf × 3-Host 跨三层 ECMP + VXLAN (VNI 100) 大二层互通拓扑">🚇 一键搭建VXLAN拓扑</button>
       </div>
       <div class="status-pill" id="statusPill">连接中...</div>
     </div>
@@ -1240,7 +1240,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
               <input type="text" id="vxName" value="vxlan10" placeholder="接口名" style="width:86px;font-family:Consolas,monospace;">
               <label>VNI：</label><input type="number" id="vxVni" value="10" min="1" max="16777215" style="width:72px;">
               <label>本端VTEP IP：</label><input type="text" id="vxLocal" placeholder="如 1.1.1.1" style="width:110px;font-family:Consolas,monospace;">
-              <label>对端VTEP IP：</label><input type="text" id="vxRemote" placeholder="如 2.2.2.2" style="width:110px;font-family:Consolas,monospace;">
+              <label>对端VTEP IP：</label><input type="text" id="vxRemote" placeholder="如 2.2.2.2 或多个逗号分隔" style="width:150px;font-family:Consolas,monospace;">
               <label>挂入网桥(可选)：</label><input type="text" id="vxBridge" placeholder="如 br0" style="width:70px;font-family:Consolas,monospace;">
             </span>
 
@@ -1971,26 +1971,27 @@ INDEX_HTML = r"""<!DOCTYPE html>
       syncPresetActiveState();
     } else if (tplId === "vxlan_dc") {
       monitored = [
-        { scope: "netns:vm1",   ifname: "vm1-eth0" },
+        { scope: "netns:host1", ifname: "host1-eth0" },
         { scope: "netns:leaf1", ifname: "vxlan100" },
-        { scope: "netns:leaf1", ifname: "leaf1-ul0" },
-        { scope: "netns:spine", ifname: "spine-eth1" },
-        { scope: "netns:leaf2", ifname: "vxlan100" },
-        { scope: "netns:vm2",   ifname: "vm2-eth0" }
+        { scope: "netns:leaf1", ifname: "l1-s1" },
+        { scope: "netns:leaf1", ifname: "l1-s2" },
+        { scope: "netns:leaf3", ifname: "vxlan100" },
+        { scope: "netns:host3", ifname: "host3-eth0" },
+        { scope: "netns:host2", ifname: "host2-eth0" }
       ];
       saveMonitored();
-      if ([...tfTxScope.options].some(o => o.value === "netns:vm1")) tfTxScope.value = "netns:vm1";
-      if ([...tfSinkScope.options].some(o => o.value === "netns:vm2")) tfSinkScope.value = "netns:vm2";
+      if ([...tfTxScope.options].some(o => o.value === "netns:host1")) tfTxScope.value = "netns:host1";
+      if ([...tfSinkScope.options].some(o => o.value === "netns:host3")) tfSinkScope.value = "netns:host3";
       tfSrcIp.value = "10.100.0.1";
-      tfDstIp.value = "10.100.0.2";
+      tfDstIp.value = "10.100.0.3";
       tfDstPort.value = "10000";
-      tfFlows.value = "16";
+      tfFlows.value = "32";
       tfPps.value = "200";
       tfSize.value = "128";
       const pSel = document.getElementById("pingScopeSel");
       const pDst = document.getElementById("pingDstInput");
-      if (pSel && [...pSel.options].some(o => o.value === "netns:vm1")) pSel.value = "netns:vm1";
-      if (pDst) pDst.value = "10.100.0.2";
+      if (pSel && [...pSel.options].some(o => o.value === "netns:host1")) pSel.value = "netns:host1";
+      if (pDst) pDst.value = "10.100.0.3";
       logSourceSel.value = "wsl";
       searchInput.value = PRESET_PATTERNS.routing;
       syncPresetActiveState();
@@ -2033,14 +2034,18 @@ INDEX_HTML = r"""<!DOCTYPE html>
     vxlan_dc: {
       backend: "vxlan_dc",
       uiTpl: "vxlan_dc",
-      title: "双 Leaf 跨三层 VXLAN 大二层互通 (Underlay 路由 + Bridge + VNI 100)",
-      nodes: ["vm1", "leaf1", "spine", "leaf2", "vm2"],
+      title: "数据中心 2-Spine × 3-Leaf × 3-Host 跨三层 ECMP + VXLAN (VNI 100)",
+      nodes: ["spine1", "spine2", "leaf1", "leaf2", "leaf3", "host1", "host2", "host3"],
+      minCanvasHeight: 540,
       positions: {
-        "netns:vm1":   { x: 20,   y: 95 },
-        "netns:leaf1": { x: 345,  y: 40 },
-        "netns:spine": { x: 680,  y: 150 },
-        "netns:leaf2": { x: 1015, y: 40 },
-        "netns:vm2":   { x: 1350, y: 95 }
+        "netns:spine1": { x: 245, y: 20 },
+        "netns:spine2": { x: 715, y: 20 },
+        "netns:leaf1":  { x: 20,  y: 295 },
+        "netns:leaf2":  { x: 480, y: 295 },
+        "netns:leaf3":  { x: 940, y: 295 },
+        "netns:host1":  { x: 20,  y: 595 },
+        "netns:host2":  { x: 480, y: 595 },
+        "netns:host3":  { x: 940, y: 595 }
       }
     },
     l2_dc_vlan: {
@@ -2157,6 +2162,12 @@ INDEX_HTML = r"""<!DOCTYPE html>
         document.getElementById("topoGroupSel").value = "all";
       } else {
         Object.assign(nodePositions, spec.positions);
+      }
+      if (spec.minCanvasHeight) {
+        const cwEl = document.getElementById("topoCanvasWrap");
+        if (cwEl && cwEl.clientHeight < spec.minCanvasHeight) {
+          cwEl.style.height = spec.minCanvasHeight + "px";
+        }
       }
       savePositions();
       showCmdEcho(`✅ 已创建【${spec.title}】（底层执行命令明细）`, data.cmds || data.output);
@@ -3167,7 +3178,11 @@ INDEX_HTML = r"""<!DOCTYPE html>
       const h = HDR_H + Math.max(1, rows.length) * ROW_H + PAD_B;
       rowMaxH = Math.max(rowMaxH, h);
       if (!nodePositions[n.id]) {
-        nodePositions[n.id] = { x: 24 + col * 340, y: curRowY };
+        if (BUILTIN_TPL_SPECS.vxlan_dc.positions[n.id] && visibleNodes.some(v => v.id === "netns:spine1") && visibleNodes.some(v => v.id === "netns:leaf3")) {
+          nodePositions[n.id] = { ...BUILTIN_TPL_SPECS.vxlan_dc.positions[n.id] };
+        } else {
+          nodePositions[n.id] = { x: 24 + col * 340, y: curRowY };
+        }
       }
       boxes[n.id] = { node: n, rows, w: NODE_W, h, x: nodePositions[n.id].x, y: nodePositions[n.id].y };
     });
@@ -3188,31 +3203,92 @@ INDEX_HTML = r"""<!DOCTYPE html>
 
     let htmlParts = [`<g id="topoViewport" transform="translate(${viewTransform.x},${viewTransform.y}) scale(${viewTransform.scale})">`];
 
-    // 1. 先画底层 veth 连线（平滑三次贝塞尔曲线）
+    // 1. 先画底层 veth 连线（自动识别「上下分层 Spine-Leaf-Host Clos 纵向连线」与「左右并排横向连线」）
+    const vertBottomBuckets = {};
+    const vertTopBuckets = {};
+    topoData.links.forEach((lk, lIdx) => {
+      const ancA = ifaceAnchor[`${lk.a.node}/${lk.a.ifname}`];
+      const ancB = ifaceAnchor[`${lk.b.node}/${lk.b.ifname}`];
+      if (!ancA || !ancB || ancA.box.node.id === ancB.box.node.id) return;
+      const bA = ancA.box, bB = ancB.box;
+      if (bA.y + bA.h + 25 <= bB.y) {
+        (vertBottomBuckets[bA.node.id] = vertBottomBuckets[bA.node.id] || []).push({ lIdx, peerX: bB.x + bB.w / 2, id: lk.id });
+        (vertTopBuckets[bB.node.id] = vertTopBuckets[bB.node.id] || []).push({ lIdx, peerX: bA.x + bA.w / 2, id: lk.id });
+      } else if (bB.y + bB.h + 25 <= bA.y) {
+        (vertBottomBuckets[bB.node.id] = vertBottomBuckets[bB.node.id] || []).push({ lIdx, peerX: bA.x + bA.w / 2, id: lk.id });
+        (vertTopBuckets[bA.node.id] = vertTopBuckets[bA.node.id] || []).push({ lIdx, peerX: bB.x + bB.w / 2, id: lk.id });
+      }
+    });
+    const vertBottomX = {}, vertTopX = {};
+    const assignEdgeSlots = (buckets, outMap) => {
+      Object.entries(buckets).forEach(([nid, arr]) => {
+        const bx = boxes[nid];
+        if (!bx) return;
+        arr.sort((u, v) => (u.peerX - v.peerX) || u.id.localeCompare(v.id));
+        const cnt = arr.length;
+        arr.forEach((it, i) => {
+          if (cnt === 1) outMap[it.lIdx] = bx.x + bx.w / 2;
+          else {
+            const pad = 54;
+            outMap[it.lIdx] = bx.x + pad + ((bx.w - pad * 2) * i) / (cnt - 1);
+          }
+        });
+      });
+    };
+    assignEdgeSlots(vertBottomBuckets, vertBottomX);
+    assignEdgeSlots(vertTopBuckets, vertTopX);
+
     topoData.links.forEach((lk, lIdx) => {
       const ancA = ifaceAnchor[`${lk.a.node}/${lk.a.ifname}`];
       const ancB = ifaceAnchor[`${lk.b.node}/${lk.b.ifname}`];
       if (!ancA || !ancB) return;
 
-      let x1, x2, c1x, c2x;
-      if (ancA.box.node.id === ancB.box.node.id) {
-        x1 = ancA.box.x + ancA.box.w;
-        x2 = ancB.box.x + ancB.box.w;
-        c1x = x1 + 55; c2x = x2 + 55;
-      } else if (ancA.box.x <= ancB.box.x) {
-        x1 = ancA.box.x + ancA.box.w;
-        x2 = ancB.box.x;
-        const span = Math.max(45, (x2 - x1) * 0.45);
-        c1x = x1 + span; c2x = x2 - span;
+      const bA = ancA.box, bB = ancB.box;
+      const aAboveB = (bA.node.id !== bB.node.id) && (bA.y + bA.h + 25 <= bB.y);
+      const bAboveA = (bA.node.id !== bB.node.id) && (bB.y + bB.h + 25 <= bA.y);
+      const isVerticalTier = aAboveB || bAboveA;
+
+      let x1, y1, x2, y2, c1x, c1y, c2x, c2y, topIfName = "", botIfName = "";
+      if (isVerticalTier) {
+        if (aAboveB) {
+          x1 = vertBottomX[lIdx] ?? (bA.x + bA.w / 2);
+          y1 = bA.y + bA.h;
+          x2 = vertTopX[lIdx] ?? (bB.x + bB.w / 2);
+          y2 = bB.y;
+          topIfName = lk.a.ifname;
+          botIfName = lk.b.ifname;
+        } else {
+          x1 = vertBottomX[lIdx] ?? (bB.x + bB.w / 2);
+          y1 = bB.y + bB.h;
+          x2 = vertTopX[lIdx] ?? (bA.x + bA.w / 2);
+          y2 = bA.y;
+          topIfName = lk.b.ifname;
+          botIfName = lk.a.ifname;
+        }
+        const spanY = Math.max(28, (y2 - y1) * 0.45);
+        c1x = x1; c1y = y1 + spanY;
+        c2x = x2; c2y = y2 - spanY;
       } else {
-        x1 = ancA.box.x;
-        x2 = ancB.box.x + ancB.box.w;
-        const span = Math.max(45, (x1 - x2) * 0.45);
-        c1x = x1 - span; c2x = x2 + span;
+        if (bA.node.id === bB.node.id) {
+          x1 = bA.x + bA.w;
+          x2 = bB.x + bB.w;
+          c1x = x1 + 55; c2x = x2 + 55;
+        } else if (bA.x <= bB.x) {
+          x1 = bA.x + bA.w;
+          x2 = bB.x;
+          const span = Math.max(45, (x2 - x1) * 0.45);
+          c1x = x1 + span; c2x = x2 - span;
+        } else {
+          x1 = bA.x;
+          x2 = bB.x + bB.w;
+          const span = Math.max(45, (x1 - x2) * 0.45);
+          c1x = x1 - span; c2x = x2 + span;
+        }
+        y1 = ancA.cy + (lIdx % 2 === 0 ? -2 : 2);
+        y2 = ancB.cy + (lIdx % 2 === 0 ? -2 : 2);
+        c1y = y1; c2y = y2;
       }
-      const y1 = ancA.cy + (lIdx % 2 === 0 ? -2 : 2);
-      const y2 = ancB.cy + (lIdx % 2 === 0 ? -2 : 2);
-      const pathD = `M ${x1} ${y1} C ${c1x} ${y1}, ${c2x} ${y2}, ${x2} ${y2}`;
+      const pathD = `M ${x1} ${y1} C ${c1x} ${c1y}, ${c2x} ${c2y}, ${x2} ${y2}`;
 
       const pps = Math.max(liveLinkPps[`${lk.a.node}/${lk.a.ifname}`] || 0, liveLinkPps[`${lk.b.node}/${lk.b.ifname}`] || 0);
       const stroke = lk.up ? (pps > 2 ? "#0ca678" : "#2b8a3e") : "#e03131";
@@ -3223,9 +3299,16 @@ INDEX_HTML = r"""<!DOCTYPE html>
       htmlParts.push(`<circle cx="${x1}" cy="${y1}" r="4" fill="${stroke}"/>`);
       htmlParts.push(`<circle cx="${x2}" cy="${y2}" r="4" fill="${stroke}"/>`);
 
-      // 连线中点状态或实时速率胶囊
-      const mx = 0.125 * x1 + 0.375 * c1x + 0.375 * c2x + 0.125 * x2;
-      const my = 0.125 * y1 + 0.375 * y1 + 0.375 * y2 + 0.125 * y2 + (lIdx % 2 === 0 ? -7 : 9);
+      if (isVerticalTier) {
+        htmlParts.push(`<text x="${x1}" y="${y1 + 12}" text-anchor="middle" font-size="9.5" font-weight="600" fill="#475569" font-family="Consolas,monospace">${escHtml(topIfName)}</text>`);
+        htmlParts.push(`<text x="${x2}" y="${y2 - 5}" text-anchor="middle" font-size="9.5" font-weight="600" fill="#475569" font-family="Consolas,monospace">${escHtml(botIfName)}</text>`);
+      }
+
+      // 连线中点状态或实时速率胶囊（纵向多连线时错开 t 采样点防胶囊重叠）
+      const tMid = isVerticalTier ? (0.36 + (lIdx % 3) * 0.14) : 0.5;
+      const mt = 1 - tMid;
+      const mx = mt*mt*mt*x1 + 3*mt*mt*tMid*c1x + 3*mt*tMid*tMid*c2x + tMid*tMid*tMid*x2;
+      const my = mt*mt*mt*y1 + 3*mt*mt*tMid*c1y + 3*mt*tMid*tMid*c2y + tMid*tMid*tMid*y2 + (isVerticalTier ? 0 : (lIdx % 2 === 0 ? -7 : 9));
       if (!lk.up) {
         htmlParts.push(`<rect x="${mx - 28}" y="${my - 9}" width="56" height="17" rx="8" fill="#ffe3e3" stroke="#ffa8a8"/>`);
         htmlParts.push(`<text x="${mx}" y="${my + 3}" text-anchor="middle" font-size="10" font-weight="700" fill="#c92a2a" font-family="Consolas,monospace">✕ DOWN</text>`);
@@ -3237,52 +3320,66 @@ INDEX_HTML = r"""<!DOCTYPE html>
       }
     });
 
-    // 1.5 画跨三层 VXLAN Overlay 逻辑隧道虚线弧（连接同 VNI 的对端 VTEP vxlan 接口）
-    const vxEndpoints = [];
+    // 1.5 画跨三层 VXLAN Overlay 逻辑隧道虚线（支持双 Leaf 点对点及 3+ Leaf 同 VNI 大二层串联总线）
+    const vxByVni = {};
     visibleNodes.forEach(n => {
       (n.ifaces || []).forEach(ifc => {
-        if (ifc.kind === "vxlan" && ifc.vlan_id) {
-          vxEndpoints.push({
+        if (ifc.kind === "vxlan" && ifc.vlan_id && ifaceAnchor[`${n.id}/${ifc.ifname}`]) {
+          (vxByVni[ifc.vlan_id] = vxByVni[ifc.vlan_id] || []).push({
             nodeId: n.id,
             ifname: ifc.ifname,
             vni: ifc.vlan_id,
             local: ifc.vxlan_local || "",
             remote: ifc.vxlan_remote || "",
-            up: !!ifc.admin_up
+            fdbDsts: ifc.vxlan_fdb_dsts || [],
+            up: !!ifc.admin_up,
+            anc: ifaceAnchor[`${n.id}/${ifc.ifname}`]
           });
         }
       });
     });
-    for (let i = 0; i < vxEndpoints.length; i++) {
-      for (let j = i + 1; j < vxEndpoints.length; j++) {
-        const a = vxEndpoints[i], b = vxEndpoints[j];
-        if (a.nodeId === b.nodeId || a.vni !== b.vni) continue;
-        const staticMatch = a.remote && b.local && a.remote === b.local && (!b.remote || b.remote === a.local);
-        const evpnMatch = !a.remote && !b.remote;
-        if (!staticMatch && !evpnMatch) continue;
-        const ancA = ifaceAnchor[`${a.nodeId}/${a.ifname}`];
-        const ancB = ifaceAnchor[`${b.nodeId}/${b.ifname}`];
-        if (!ancA || !ancB) continue;
-
+    Object.values(vxByVni).forEach(group => {
+      if (group.length < 2) return;
+      group.sort((u, v) => (u.anc.box.x - v.anc.box.x) || (u.anc.box.y - v.anc.box.y));
+      for (let k = 0; k < group.length - 1; k++) {
+        const a = group[k], b = group[k + 1];
+        if (a.nodeId === b.nodeId) continue;
+        if (group.length === 2) {
+          const staticMatch = a.remote && b.local && a.remote === b.local && (!b.remote || b.remote === a.local);
+          const fdbMatch = (a.fdbDsts.includes(b.local) || b.fdbDsts.includes(a.local));
+          const evpnMatch = !a.remote && !b.remote;
+          if (!staticMatch && !fdbMatch && !evpnMatch) continue;
+        }
+        const ancA = a.anc, ancB = b.anc;
         const leftToRight = ancA.box.x <= ancB.box.x;
         const x1 = leftToRight ? (ancA.box.x + ancA.box.w) : ancA.box.x;
         const x2 = leftToRight ? ancB.box.x : (ancB.box.x + ancB.box.w);
         const y1 = ancA.cy, y2 = ancB.cy;
         const avgY = (y1 + y2) / 2;
         const minSpanX = Math.min(x1, x2), maxSpanX = Math.max(x1, x2);
-        // 检测两端 VTEP 之间的中间节点（如 spine）位于上方还是下方，自动反向拱起避免遮挡！
+
+        // 检查两台相邻 VTEP 中间是否有同排阻挡节点
+        let midBoxBlocking = false;
         let midBlockedAbove = false;
         Object.values(boxes).forEach(mb => {
           if (mb.node.id === a.nodeId || mb.node.id === b.nodeId) return;
           const mbCenterX = mb.x + mb.w / 2;
-          if (mbCenterX > minSpanX - 30 && mbCenterX < maxSpanX + 30) {
-            if ((mb.y + mb.h / 2) < avgY) midBlockedAbove = true;
+          if (mbCenterX > minSpanX - 20 && mbCenterX < maxSpanX + 20) {
+            if (avgY >= mb.y - 25 && avgY <= mb.y + mb.h + 25) {
+              midBoxBlocking = true;
+              if ((mb.y + mb.h / 2) < avgY) midBlockedAbove = true;
+            }
           }
         });
-        const arcMag = Math.min(95, Math.max(46, Math.abs(x2 - x1) * 0.14));
-        const c1x = x1 + (x2 - x1) * 0.28;
-        const c2x = x1 + (x2 - x1) * 0.72;
-        const c1y = midBlockedAbove ? (Math.max(y1, y2) + arcMag) : (Math.min(y1, y2) - arcMag);
+
+        const arcMag = midBoxBlocking
+          ? Math.min(95, Math.max(52, Math.abs(x2 - x1) * 0.14))
+          : 22;
+        const c1x = x1 + (x2 - x1) * 0.3;
+        const c2x = x1 + (x2 - x1) * 0.7;
+        const c1y = midBoxBlocking
+          ? (midBlockedAbove ? (Math.max(y1, y2) + arcMag) : (Math.min(y1, y2) - arcMag))
+          : (avgY - arcMag);
         const c2y = c1y;
         const vxPath = `M ${x1} ${y1} C ${c1x} ${c1y}, ${c2x} ${c2y}, ${x2} ${y2}`;
         const vxUp = a.up && b.up;
@@ -3295,14 +3392,13 @@ INDEX_HTML = r"""<!DOCTYPE html>
 
         const mx = 0.125 * x1 + 0.375 * c1x + 0.375 * c2x + 0.125 * x2;
         const my = 0.125 * y1 + 0.375 * c1y + 0.375 * c2y + 0.125 * y2;
-        const vtepPair = (a.local && b.local) ? ` (${leftToRight ? a.local : b.local}⇄${leftToRight ? b.local : a.local})` : "";
-        const rateSuffix = vxPps >= 1 ? ` · ${Math.round(vxPps)} pkt/s` : "";
-        const vxLbl = `🚇 Overlay VXLAN VNI ${a.vni}${vtepPair}${rateSuffix}`;
-        const bw = Math.max(132, vxLbl.length * 6.6 + 20);
-        htmlParts.push(`<rect x="${mx - bw/2}" y="${my - 10}" width="${bw}" height="20" rx="9" fill="#eef2ff" stroke="#818cf8" stroke-width="1.25"/>`);
-        htmlParts.push(`<text x="${mx}" y="${my + 3.5}" text-anchor="middle" font-size="10.2" font-weight="700" fill="#4338ca" font-family="Consolas,monospace">${escHtml(vxLbl)}</text>`);
+        const rateSuffix = vxPps >= 1 ? ` · ${Math.round(vxPps)}p/s` : "";
+        const vxLbl = `🚇 VXLAN VNI ${a.vni}${rateSuffix}`;
+        const bw = Math.max(114, vxLbl.length * 6.6 + 18);
+        htmlParts.push(`<rect x="${mx - bw/2}" y="${my - 10}" width="${bw}" height="19" rx="9" fill="#eef2ff" stroke="#818cf8" stroke-width="1.25"/>`);
+        htmlParts.push(`<text x="${mx}" y="${my + 3.2}" text-anchor="middle" font-size="10" font-weight="700" fill="#4338ca" font-family="Consolas,monospace">${escHtml(vxLbl)}</text>`);
       }
-    }
+    });
 
     // 2. 画每个节点框与内部接口行
     Object.values(boxes).forEach(b => {
