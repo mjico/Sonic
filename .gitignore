@@ -20,4 +20,8 @@ lab.env
 # 独立发行压缩包输出目录（由 scripts/pack-workbench.py 一键生成）
 dist/
 
+# 运行时控制台命令与输出审计日志目录
+logs/
+
+
 

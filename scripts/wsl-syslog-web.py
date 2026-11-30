@@ -29,6 +29,7 @@ ACTIVE_TEAMD_BIN = lab_config.apply_custom_teamd_env()
 
 import net_topo_builder as topo_builder
 import packet_capture
+import cmd_logger
 
 TRAFFIC_GEN_SCRIPT = os.path.join(SCRIPT_DIR, "traffic-gen.py")
 LAB_A_SCRIPT = os.path.join(SCRIPT_DIR, "lacp-failover-lab.sh")
@@ -94,6 +95,12 @@ class TrafficManager:
                     self.proc.wait(timeout=2)
                 except Exception:
                     pass
+                cmd_logger.log_command(
+                    "# 停止背景流量发生器 (traffic-gen.py)",
+                    returncode=0,
+                    stdout="已终止发流与接收统计子进程组",
+                    category="TRAFFIC",
+                )
                 emit_lab_log("TRAFFIC_CTRL", ">>> [发流停止] 已停止背景流量发生器")
             self.proc = None
             self.config = None
@@ -153,7 +160,14 @@ class TrafficManager:
                 "size": size,
             }
             self.started_at = time.time()
+            pid_val = self.proc.pid if self.proc else 0
 
+        cmd_logger.log_command(
+            cmd,
+            returncode="BG",
+            stdout=f"后台发流已启动 (PID={pid_val}): {tx_scope} -> {dst_ip}:{dst_port}, {flows}流, {pps} pkt/s, {size}B",
+            category="TRAFFIC",
+        )
         emit_lab_log(
             "TRAFFIC_CTRL",
             f">>> [发流启动] {tx_scope}({src_ip or 'auto'}) -> {dst_ip}:{dst_port} | {flows}条流 | {pps} pkt/s | {size}B",
@@ -413,10 +427,9 @@ def set_link_state(scope: str, ifname: str, state: str) -> dict:
 
     prefix = scope_exec_prefix(scope)
     emit_lab_log("LINK_CTRL", f">>> [链路控制] {scope} 接口 {ifname} -> {state.upper()}")
-    proc = subprocess.run(
+    proc = cmd_logger.run_logged(
         prefix + ["ip", "link", "set", "dev", ifname, state],
-        capture_output=True,
-        text=True,
+        category="LINK_CTRL",
         timeout=3,
     )
     if proc.returncode != 0:
@@ -814,7 +827,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
       <h1>WSL & 容器 通用网络实验工作台</h1>
       <div class="sub">
         通用接口速率监控 · 自定义多流发包器 · 实时正则 Syslog
-        <span style="margin-left:10px;opacity:.92;">| <a href="/docs/" target="_blank" style="color:#fde68a;text-decoration:none;font-weight:700;">🏠 总导航主页</a> · <a href="/docs/iproute2-protocols.html" target="_blank" style="color:#7ee0c6;text-decoration:none;font-weight:600;">协议与调试蓝图</a> · <a href="/docs/teamd-dev-guide.html" target="_blank" style="color:#93c5fd;text-decoration:none;">teamd 二次开发教程</a> · <a href="/docs/project-status.html" target="_blank" style="color:#93c5fd;text-decoration:none;">进展看板</a></span>
+        <span style="margin-left:10px;opacity:.92;">| <a href="/docs/" target="_blank" style="color:#fde68a;text-decoration:none;font-weight:700;">🏠 总导航主页</a> · <a href="/docs/l2-dc-protocols.html" target="_blank" style="color:#7ee0c6;text-decoration:none;font-weight:600;">DC L2 协议全景</a> · <a href="/docs/iproute2-protocols.html" target="_blank" style="color:#7ee0c6;text-decoration:none;font-weight:600;">协议与调试蓝图</a> · <a href="/docs/teamd-dev-guide.html" target="_blank" style="color:#93c5fd;text-decoration:none;">teamd 二次开发教程</a> · <a href="/docs/project-status.html" target="_blank" style="color:#93c5fd;text-decoration:none;">进展看板</a></span>
       </div>
     </div>
     <div class="header-right">
@@ -892,6 +905,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
           <button data-btab="routing">6. 🧭 OSPF / BGP 动态路由</button>
           <button data-btab="ipadv">7. 🧰 高阶 ip 工具箱 (ARP/隧道/VRF/策略)</button>
           <button data-btab="ping">8. 🏓 Ping 测试</button>
+          <button data-btab="cmdlog">9. 📜 控制台与命令日志</button>
         </div>
 
         <!-- Tab 1: Namespace -->
@@ -1290,6 +1304,40 @@ INDEX_HTML = r"""<!DOCTYPE html>
             <button id="runPingBtn" class="teal">🏓 发送 Ping (3包)</button>
           </div>
         </div>
+
+        <!-- Tab 9: 交互式控制台与全量执行命令持久化日志 -->
+        <div class="btab-pane" id="btab-cmdlog">
+          <div class="row" style="margin-bottom:8px;padding-bottom:8px;border-bottom:1px solid #e2e8f0;">
+            <label style="color:#0b2545;">执行空间：</label>
+            <select id="cmdLogScopeSel"></select>
+            <label style="color:#0b2545;">控制台命令：</label>
+            <input type="text" id="cmdLogExecInput" placeholder="输入任意命令回车执行，例如 ip -br addr / ip route show / bridge fdb show" style="flex:1;min-width:260px;font-family:Consolas,monospace;">
+            <button id="cmdLogExecBtn" class="teal">▶ 执行并写入日志</button>
+          </div>
+          <div class="row" style="margin-bottom:8px;font-size:11.5px;">
+            <span style="color:#64748b;font-weight:600;">快捷填入：</span>
+            <button type="button" class="mini-btn cmd-quick-chip" data-cmd="ip -br addr">ip -br addr</button>
+            <button type="button" class="mini-btn cmd-quick-chip" data-cmd="ip -4 route show">ip -4 route show</button>
+            <button type="button" class="mini-btn cmd-quick-chip" data-cmd="bridge fdb show">bridge fdb show</button>
+            <button type="button" class="mini-btn cmd-quick-chip" data-cmd="bridge vlan show">bridge vlan show</button>
+            <button type="button" class="mini-btn cmd-quick-chip" data-cmd="ip -d link show">ip -d link show</button>
+            <button type="button" class="mini-btn cmd-quick-chip" data-cmd="teamdctl PortChannel0 state 2>/dev/null || teamdctl po1 state">teamdctl state</button>
+          </div>
+          <div class="row" style="justify-content:space-between;margin-bottom:7px;background:#fff;border:1px solid #cbd5e1;border-radius:6px;padding:6px 10px;">
+            <span id="cmdLogPathInfo" style="font-size:12px;font-family:Consolas,'Microsoft YaHei',monospace;color:#0b2545;">📄 日志文件加载中...</span>
+            <span class="row">
+              <input type="text" id="cmdLogFilterInput" placeholder="🔍 过滤命令或输出关键字..." style="width:190px;padding:4px 8px;font-size:12px;font-family:Consolas,'Microsoft YaHei',monospace;">
+              <label title="仅显示返回码非 0 的异常命令"><input type="checkbox" id="cmdLogOnlyErrChk"> 仅看报错</label>
+              <label title="开启后连每秒后台状态轮询命令 (ip -j link/addr) 也一并写入 log 文件"><input type="checkbox" id="cmdLogPollChk"> 记录后台轮询</label>
+              <button type="button" id="cmdLogRefreshBtn" class="mini-btn">🔄 刷新</button>
+              <button type="button" id="cmdLogDownloadBtn" class="mini-btn" style="background:#eff6ff;color:#1d4ed8;border-color:#93c5fd;font-weight:700;">⬇️ 下载 .log 文件</button>
+              <button type="button" id="cmdLogClearBtn" class="mini-btn danger">🧹 清空日志</button>
+            </span>
+          </div>
+          <div id="cmdLogListBox" style="background:#0d1b2a;color:#e2e8f0;border-radius:8px;padding:8px 10px;max-height:340px;overflow-y:auto;font-family:Consolas,'Microsoft YaHei',monospace;font-size:12px;line-height:1.45;">
+            <div style="color:#94a3b8;text-align:center;padding:18px;">点击上方「🔄 刷新」或执行任意拓扑操作即可查看命令与输出记录</div>
+          </div>
+        </div>
       </div>
 
       <!-- 统一依赖关系告警与错误提示栏 (常驻可见，任何删除/修改报错直接在此返回给用户) -->
@@ -1309,6 +1357,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
         <div class="cmd-echo-head">
           <span id="cmdEchoTitle">💻 执行命令回显</span>
           <span class="row">
+            <button id="openCmdLogTabBtn" class="mini-btn" style="background:#1e3a5f;color:#fde68a;border-color:#3b82f6;" title="打开控制台与持久化命令日志文件面板">📜 查看完整命令日志 (.log)</button>
             <button id="copyCmdEchoBtn" class="mini-btn" style="background:#1e3a5f;color:#e2e8f0;border-color:#3b82f6;">📋 复制命令</button>
             <button id="hideCmdEchoBtn" class="mini-btn" style="background:#1e3a5f;color:#94a3b8;border-color:#334155;">收起</button>
           </span>
@@ -2960,7 +3009,15 @@ INDEX_HTML = r"""<!DOCTYPE html>
       ? cmdsOrText.map(c => String(c).startsWith("#") ? c : "$ " + c).join("\n")
       : String(cmdsOrText || "");
     box.textContent = body;
+    if (document.getElementById("btab-cmdlog")?.classList.contains("active")) {
+      loadCmdLogEntries();
+    }
   }
+
+  document.getElementById("openCmdLogTabBtn").addEventListener("click", () => {
+    activateBuilderTab("cmdlog");
+    document.getElementById("btab-cmdlog")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  });
 
   document.getElementById("hideCmdEchoBtn").addEventListener("click", () => {
     document.getElementById("cmdEchoWrap").style.display = "none";
@@ -3628,6 +3685,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
     if (tabId === "vlan") loadL2Tables();
     else if (tabId === "routing") loadFrrStatus();
     else if (tabId === "ipadv") loadIpAdvTables();
+    else if (tabId === "cmdlog") loadCmdLogEntries();
   }
 
   document.getElementById("builderTabs").addEventListener("click", e => {
@@ -3754,7 +3812,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
     if (!scopes.length) return;
     const opts = topoData.nodes.map(n => `<option value="${escHtml(n.id)}">${escHtml(n.id)}</option>`).join("");
 
-    ["vethScopeA", "vethScopeB", "delIfScope", "ipScopeSel", "rtScopeSel", "aggScopeSel", "vlScopeSel", "advScopeSel", "pingScopeSel"].forEach((id, idx) => {
+    ["vethScopeA", "vethScopeB", "delIfScope", "ipScopeSel", "rtScopeSel", "aggScopeSel", "vlScopeSel", "advScopeSel", "pingScopeSel", "cmdLogScopeSel"].forEach((id, idx) => {
       const el = document.getElementById(id);
       if (!el) return;
       const prev = el.value;
@@ -4543,6 +4601,118 @@ INDEX_HTML = r"""<!DOCTYPE html>
     }
   });
 
+  // ==================== Tab 9: 交互式控制台与命令持久化日志 ====================
+  async function loadCmdLogEntries() {
+    const box = document.getElementById("cmdLogListBox");
+    const infoEl = document.getElementById("cmdLogPathInfo");
+    if (!box || !infoEl) return;
+    const kw = (document.getElementById("cmdLogFilterInput")?.value || "").trim();
+    const onlyErr = !!document.getElementById("cmdLogOnlyErrChk")?.checked;
+    try {
+      const qs = new URLSearchParams({ limit: "200", q: kw, only_err: onlyErr ? "1" : "0" });
+      const resp = await fetch("/api/cmdlog?" + qs.toString());
+      const data = await resp.json();
+      if (!data.ok) return;
+
+      const kb = ((data.size_bytes || 0) / 1024).toFixed(1);
+      infoEl.innerHTML = `📄 <b>持久化日志文件：</b><span style="color:#1d4ed8;">${escHtml(data.path || "")}</span> <span style="color:#64748b;">(${kb} KB · 匹配 ${data.total_matched || 0} 条，显示最新 ${(data.items || []).length} 条)</span>`;
+      const pollChk = document.getElementById("cmdLogPollChk");
+      if (pollChk) pollChk.checked = !!data.log_polling;
+
+      const items = data.items || [];
+      if (!items.length) {
+        box.innerHTML = `<div style="color:#94a3b8;text-align:center;padding:20px;">暂无匹配的控制台命令记录（所有拓扑操作、模板构建、抓包/发流、Ping 与上方自定义命令均会自动写入此日志文件）</div>`;
+        return;
+      }
+
+      box.innerHTML = items.map(it => {
+        const isErr = it.rc !== 0 && it.rc !== "BG";
+        const rcBadge = it.rc === "BG"
+          ? `<span style="background:#1e3a5f;color:#93c5fd;padding:1px 6px;border-radius:4px;font-size:11px;">后台进程</span>`
+          : isErr
+            ? `<span style="background:#7f1d1d;color:#fecaca;padding:1px 6px;border-radius:4px;font-size:11px;font-weight:700;">rc=${escHtml(String(it.rc))}</span>`
+            : `<span style="background:#064e3b;color:#6ee7b7;padding:1px 6px;border-radius:4px;font-size:11px;">rc=0</span>`;
+        const outHtml = it.output
+          ? `<pre style="margin:5px 0 0;padding:6px 8px;background:#07111d;border-left:2.5px solid ${isErr ? '#ef4444' : '#334155'};color:${isErr ? '#fca5a5' : '#cbd5e1'};white-space:pre-wrap;word-break:break-all;font-family:inherit;font-size:11.5px;max-height:190px;overflow-y:auto;">${escHtml(it.output)}</pre>`
+          : `<div style="color:#64748b;font-size:11px;margin-top:2px;">(无输出)</div>`;
+        return `<div style="border-bottom:1px solid #1e293b;padding:7px 4px;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:3px;">
+            <span>
+              <span style="color:#94a3b8;">[${escHtml(it.ts)}]</span>
+              <span style="color:#38bdf8;font-weight:700;margin:0 6px;">[${escHtml(it.category)}]</span>
+              ${rcBadge}
+              <span style="color:#64748b;font-size:11px;margin-left:6px;">${Number(it.duration_ms || 0).toFixed(1)}ms</span>
+            </span>
+          </div>
+          <div style="color:#7ee0c6;font-weight:700;white-space:pre-wrap;word-break:break-all;">$ ${escHtml(it.cmd)}</div>
+          ${outHtml}
+        </div>`;
+      }).join("");
+    } catch (_) {}
+  }
+
+  async function execCustomConsoleCmd() {
+    const scope = document.getElementById("cmdLogScopeSel").value || "host";
+    const inp = document.getElementById("cmdLogExecInput");
+    const cmd = (inp.value || "").trim();
+    if (!cmd) return alert("请输入要执行的控制台命令");
+    const btn = document.getElementById("cmdLogExecBtn");
+    btn.disabled = true;
+    btn.textContent = "执行中...";
+    try {
+      const res = await postJson("/api/cmdlog/exec", { scope, cmd, timeout: 15 });
+      const title = res.rc === 0
+        ? `✅ 控制台命令执行完成 (${scope}, ${res.duration_ms}ms)`
+        : `⚠️ 控制台命令返回非零 rc=${res.rc} (${scope}, ${res.duration_ms}ms)`;
+      showCmdEcho(title, `$ ${res.cmd}\n${res.output}`);
+      await loadCmdLogEntries();
+      await loadTopology();
+    } catch (err) {
+      alert(err.message);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "▶ 执行并写入日志";
+    }
+  }
+
+  document.getElementById("cmdLogExecBtn").addEventListener("click", execCustomConsoleCmd);
+  document.getElementById("cmdLogExecInput").addEventListener("keydown", e => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      execCustomConsoleCmd();
+    }
+  });
+  document.querySelectorAll(".cmd-quick-chip").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const inp = document.getElementById("cmdLogExecInput");
+      inp.value = btn.dataset.cmd || "";
+      inp.focus();
+    });
+  });
+  document.getElementById("cmdLogRefreshBtn").addEventListener("click", loadCmdLogEntries);
+  document.getElementById("cmdLogFilterInput").addEventListener("input", () => loadCmdLogEntries());
+  document.getElementById("cmdLogOnlyErrChk").addEventListener("change", loadCmdLogEntries);
+  document.getElementById("cmdLogPollChk").addEventListener("change", async (e) => {
+    try {
+      await postJson("/api/cmdlog/config", { log_polling: e.target.checked });
+      await loadCmdLogEntries();
+    } catch (err) {
+      alert(err.message);
+    }
+  });
+  document.getElementById("cmdLogDownloadBtn").addEventListener("click", () => {
+    window.location.href = "/api/cmdlog/download?t=" + Date.now();
+  });
+  document.getElementById("cmdLogClearBtn").addEventListener("click", async () => {
+    if (!confirm("确定清空 console-commands.log 中的历史命令记录吗？")) return;
+    try {
+      await postJson("/api/cmdlog/clear", {});
+      await loadCmdLogEntries();
+    } catch (err) {
+      alert(err.message);
+    }
+  });
+
   // ==================== Tab 6: OSPF / BGP 动态路由 (FRR) ====================
   async function loadFrrStatus() {
     const sc = document.getElementById("frrScopeSel").value;
@@ -5185,6 +5355,19 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             self._send_json(topo_builder.query_frr_status(sc))
         elif parsed.path == "/api/topo/templates":
             self._send_json(topo_builder.list_saved_templates())
+        elif parsed.path == "/api/cmdlog":
+            lim = int(params.get("limit", ["200"])[0] or 200)
+            kw = params.get("q", [""])[0]
+            only_err = params.get("only_err", ["0"])[0] == "1"
+            self._send_json(cmd_logger.query_entries(limit=lim, keyword=kw, only_err=only_err))
+        elif parsed.path == "/api/cmdlog/download":
+            fname, raw_bytes = cmd_logger.read_raw_log()
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Disposition", f'attachment; filename="{fname}"')
+            self.send_header("Content-Length", str(len(raw_bytes)))
+            self.end_headers()
+            self.wfile.write(raw_bytes)
         elif parsed.path == "/api/topo/export":
             script_body = topo_builder.export_topology_script().encode("utf-8")
             self.send_response(HTTPStatus.OK)
@@ -5428,8 +5611,26 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                     str(body.get("cli", "")),
                 ))
             elif parsed.path == "/api/topo/teamd-mode":
-                self._send_json(lab_config.switch_teamd_version(
-                    bool(body.get("use_custom", True)),
+                use_custom = bool(body.get("use_custom", True))
+                res = lab_config.switch_teamd_version(use_custom)
+                cmd_logger.log_command(
+                    f"# 切换默认 teamd 版本 -> USE_CUSTOM_TEAMD={'auto' if use_custom else 'false'}",
+                    returncode=0,
+                    stdout=f"当前生效二进制: {res.get('active_bin', '')}",
+                    category="TEAMD_CFG",
+                )
+                self._send_json(res)
+            elif parsed.path == "/api/cmdlog/exec":
+                self._send_json(topo_builder.run_console_cmd(
+                    str(body.get("scope", "host")),
+                    str(body.get("cmd", "")),
+                    float(body.get("timeout", 15.0)),
+                ))
+            elif parsed.path == "/api/cmdlog/clear":
+                self._send_json(cmd_logger.clear_log())
+            elif parsed.path == "/api/cmdlog/config":
+                self._send_json(cmd_logger.set_log_polling(
+                    bool(body.get("log_polling", False)),
                 ))
             elif parsed.path == "/api/topo/templates/save":
                 self._send_json(topo_builder.save_topology_template(
@@ -5491,6 +5692,7 @@ def main():
     print(f" 浏览器访问地址 : http://127.0.0.1:{args.port}")
     print(f" 当前使用 teamd : {ACTIVE_TEAMD_BIN}")
     print(f" 保护宿主机网卡 : {prot_ifs}")
+    print(f" 命令审计日志   : {cmd_logger.resolve_cmd_log_path()}")
     print("============================================================")
     try:
         server.serve_forever()

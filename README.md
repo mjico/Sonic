@@ -68,13 +68,18 @@ wsl --shutdown
 
 ### 2.4 启动可视化网络实验工作台
 
-```bash
-sudo python3 scripts/wsl-syslog-web.py
-```
+- **Windows 用户**：直接双击根目录 **`start-workbench.bat`**（或在 PowerShell 执行 `.\start-workbench.bat`），会自动唤醒 WSL、后台拉起服务、挂载防空闲休眠保活并打开浏览器；停止可执行 `.\stop-workbench.bat`。
+- **原生 Linux / WSL 终端用户**：
+  ```bash
+  sudo bash start-workbench.sh          # 后台守护启动（支持 --status 查看状态 / --fg 前台启动）
+  sudo bash stop-workbench.sh           # 一键停止服务
+  ```
 
 然后在浏览器打开：
 - **可视化实验工作台**：`http://127.0.0.1:8765`
+- **全站文档总导航**：`http://127.0.0.1:8765/docs/index.html`
 - **teamd 二次开发实战教程**：`http://127.0.0.1:8765/docs/teamd-dev-guide.html`
+- **L2 Protocol 在 DC Switch 中介绍**：`http://127.0.0.1:8765/docs/l2-dc-protocols.html`
 
 工作台内置能力：
 - **拓扑画布与配置管理**：可视化创建/修改/删除 `netns` 节点、`veth` 连线、LACP 聚合口、VLAN-aware 网桥（Access/Trunk/PVID）、IP/ECMP 多下一跳路由、VXLAN（含 `2-Spine × 3-Leaf × 3-Host` Clos 预设与多 VTEP 头端复制）、VRF、FRR OSPF/BGP，支持防冲突模板保存/恢复与依赖拦截。
@@ -154,11 +159,14 @@ sudo bash scripts/lacp-failover-lab.sh clean
 
 ```text
 Sonic/
+├── start-workbench.bat / .sh    # 根目录一键启动实验台入口（Windows 双击 .bat / Linux 执行 .sh）
+├── stop-workbench.bat / .sh     # 根目录一键停止实验台入口
 ├── lab.env.example              # 跨平台统一参数配置模板（复制为 lab.env 本地覆盖）
 ├── README.md                    # 跨平台部署、依赖与配置总说明（本文档）
 ├── docs/                        # 架构解析与实操手册（均可通过实验台 /docs/<文件名> 在线浏览）
 │   ├── index.html               # 全站总导航主页（含推荐路径、分类检索与服务探活）
-│   ├── iproute2-protocols.html  # Linux iproute2 协议全景与守护进程调试平台扩展蓝图
+│   ├── iproute2-protocols.html  # Linux iproute2 协议全景与守护进程调试平台扩展蓝图（工具能力视角）
+│   ├── l2-dc-protocols.html/.md # 《L2 Protocol 在 DC Switch 中介绍》产品需求视角：ToR/Leaf/Spine 协议矩阵、A–I 九类清单、自研工作量与优先级
 │   ├── teamd-dev-guide.html     # teamd / libteam 二次开发手把手实战教程
 │   ├── teamd.html / .md         # SONiC docker-teamd 容器与内部四进程详解
 │   ├── swss.html / .md          # SONiC SWSS 架构与消息流详解
@@ -170,6 +178,7 @@ Sonic/
 ├── scripts/
 │   ├── setup-env.sh             # 跨平台一键环境体检 (--check) 与依赖安装 (--install)
 │   ├── pack-workbench.py        # 实验台独立便携版打包脚本（输出 dist/net-workbench-portable.zip）
+│   ├── cmd_logger.py            # 控制台命令与输出持久化审计日志模块（写入 logs/console-commands.log）
 │   ├── lab_config.py            # Python 端统一配置加载与平台自动探测模块
 │   ├── load-lab-env.sh          # Bash 端统一配置加载器
 │   ├── wsl-syslog-web.py        # 可视化网络实验工作台主服务（零第三方依赖）

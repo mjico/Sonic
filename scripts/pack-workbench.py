@@ -503,6 +503,7 @@ def build_package() -> str:
     os.makedirs(DIST_DIR, exist_ok=True)
 
     copy_scripts = [
+        ("scripts/cmd_logger.py", False),
         ("scripts/net_topo_builder.py", True),
         ("scripts/packet_capture.py", True),
         ("scripts/traffic-gen.py", True),

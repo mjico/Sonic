@@ -70,7 +70,7 @@
 
   <section>
     <p class="note">
-      <a href="index.html"><strong>🏠 总导航主页</strong></a>　|　<a href="/" target="_blank"><strong>返回网络实验工作台 (8765)</strong></a>　|　<a href="teamd-dev-guide.html">teamd 二次开发实战教程</a>　|　<a href="teamd.html">teamd 容器详解</a>　|　<a href="swss.html">SWSS 详解</a>　|　<a href="src-overview.html">src 代码结构</a>　|　<a href="project-status.html">需求与进展</a>
+      <a href="index.html"><strong>🏠 总导航主页</strong></a>　|　<a href="/" target="_blank"><strong>返回网络实验工作台 (8765)</strong></a>　|　<a href="l2-dc-protocols.html"><strong>L2 Protocol 在 DC Switch 中介绍</strong></a>　|　<a href="teamd-dev-guide.html">teamd 二次开发实战教程</a>　|　<a href="teamd.html">teamd 容器详解</a>　|　<a href="swss.html">SWSS 详解</a>　|　<a href="src-overview.html">src 代码结构</a>　|　<a href="project-status.html">需求与进展</a>
     </p>
     <div class="toc">
       <span>章节导航：</span>
@@ -142,6 +142,7 @@
   <!-- 2. 二层协议 -->
   <section id="sec-l2">
     <h2>2. 二层（L2）协议与转发机制全景</h2>
+    <p class="note"><strong>本节视角说明</strong>：下表按「<code>ip</code> / <code>bridge</code> 命令能做什么」组织，是<strong>工具能力清单</strong>，回答「本地实验台能仿真出哪些 L2 行为」。若要回答「一台 DC 交换机软件应该实现哪些 L2 协议、按 ToR/Leaf/Spine 如何裁剪、自研优先级与工作量如何」，请看产品需求视角的姊妹篇 <a href="l2-dc-protocols.html"><strong>《L2 Protocol 在 DC Switch 中介绍》</strong></a>（其附录 A 与下表逐项对照）。做协议验证时先查那份定优先级，再回本页找对应的内核仿真手段。</p>
     <table>
       <tr>
         <th>协议 / 机制</th>

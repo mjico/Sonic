@@ -12,3 +12,6 @@
 *.m4 text eol=lf
 *.env text eol=lf
 lab.env.example text eol=lf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+

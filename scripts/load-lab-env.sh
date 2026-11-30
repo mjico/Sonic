@@ -60,6 +60,31 @@ _load_kv_file "$REPO_ROOT/lab.env" "override"
 : "${WSL_KERNEL_OUT:=auto}"
 : "${SONIC_VS_CACHE_DIR:=/var/tmp/sonic}"
 : "${SONIC_VS_URL:=https://sonic-build.azurewebsites.net/api/sonic/artifacts?branchName=master&platform=vs&target=target/docker-sonic-vs.gz}"
+: "${CMD_LOG_PATH:=auto}"
+: "${CMD_LOG_MAX_MB:=20}"
+
+if [[ "$CMD_LOG_PATH" == "auto" || -z "$CMD_LOG_PATH" ]]; then
+  export RESOLVED_CMD_LOG="$REPO_ROOT/logs/console-commands.log"
+elif [[ "$CMD_LOG_PATH" == /* ]]; then
+  export RESOLVED_CMD_LOG="$CMD_LOG_PATH"
+else
+  export RESOLVED_CMD_LOG="$REPO_ROOT/$CMD_LOG_PATH"
+fi
+
+# 当用户直接在终端运行独立脚本（非 Web 工作台子进程调用）时，记录脚本调用命令行到 console-commands.log
+if [[ "${_WB_CMD_LOGGED:-0}" != "1" && "${BASH_SOURCE[-1]:-}" != "${BASH_SOURCE[0]}" ]]; then
+  _caller_script="${BASH_SOURCE[-1]}"
+  mkdir -p "$(dirname "$RESOLVED_CMD_LOG")" 2>/dev/null || true
+  if [[ -w "$(dirname "$RESOLVED_CMD_LOG")" ]]; then
+    {
+      echo "================================================================================"
+      printf "[%s] [CLI_SCRIPT] rc=BG (0.0ms)\n" "$(date '+%Y-%m-%d %H:%M:%S.%3N')"
+      printf "$ bash %s %s\n" "$_caller_script" "$*"
+      echo "--- OUTPUT ---"
+      echo "(终端直接执行脚本启动)"
+    } >> "$RESOLVED_CMD_LOG" 2>/dev/null || true
+  fi
+fi
 
 # 自动挂载私有编译的 teamd 与 libteam.so
 if [[ "$USE_CUSTOM_TEAMD" == "true" ]] || { [[ "$USE_CUSTOM_TEAMD" == "auto" ]] && [[ -x "$LIBTEAM_PREFIX/bin/teamd" ]]; }; then

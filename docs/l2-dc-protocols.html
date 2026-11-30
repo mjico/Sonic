@@ -1,0 +1,589 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>L2 Protocol 在 DC Switch 中介绍</title>
+  <style>
+    body { margin: 0; background: #f4f7fb; color: #1c2834; font-family: "Microsoft YaHei", "Segoe UI", sans-serif; line-height: 1.55; }
+    main { max-width: 1100px; margin: 0 auto; padding: 28px 20px 64px; }
+    header { background: #0b2545; color: #fff; padding: 28px 32px; border-radius: 12px; }
+    header h1 { margin: 0 0 10px; font-size: 26px; }
+    header p { margin: 0; color: #d6e2f0; }
+    section { background: #fff; margin: 16px 0; padding: 18px 22px 22px; border-radius: 10px; box-shadow: 0 1px 2px rgba(11,37,69,.06); }
+    h2 { margin: 0 0 12px; font-size: 20px; color: #0b2545; }
+    h3 { font-size: 16px; color: #0e7c66; margin: 18px 0 8px; }
+    h4 { font-size: 14.5px; color: #134074; margin: 14px 0 6px; }
+    table { width: 100%; border-collapse: collapse; font-size: 14px; margin: 8px 0; }
+    th, td { text-align: left; vertical-align: top; padding: 8px 10px; border-bottom: 1px solid #e4e9f0; }
+    th { color: #5c6b7a; font-weight: 600; background: #f8fafc; }
+    code, pre { font-family: Consolas, "Courier New", monospace; }
+    code { color: #1f6feb; font-size: 13px; }
+    pre { background: #0b2545; color: #e8f1fe; padding: 14px 16px; border-radius: 8px; overflow-x: auto; font-size: 12.5px; line-height: 1.5; }
+    pre code { color: #7ee0c6; }
+    .note { background: #e8f1fe; color: #1f6feb; padding: 10px 12px; border-radius: 8px; }
+    .warn { background: #fff6e6; color: #a15c07; padding: 10px 12px; border-radius: 8px; }
+    .ok { background: #e7f6f2; color: #0e7c66; padding: 10px 12px; border-radius: 8px; }
+    .danger { background: #fde8e8; color: #b42318; padding: 10px 12px; border-radius: 8px; }
+    .fig { margin: 16px 0 8px; overflow-x: auto; background: #f8fafc; border: 1px solid #e4e9f0; border-radius: 10px; padding: 12px 8px; }
+    .fig svg { display: block; margin: 0 auto; max-width: 100%; height: auto; }
+    figcaption { display: block; font-size: 13px; color: #5c6b7a; margin: 4px 0 8px; text-align: center; }
+    a { color: #1f6feb; }
+    ul, ol { margin: 8px 0 0; padding-left: 22px; }
+    li { margin: 4px 0; }
+    .pri { display: inline-block; font-size: 11.5px; font-weight: 700; padding: 1px 8px; border-radius: 10px; white-space: nowrap; }
+    .p0 { background: #fde8e8; color: #b42318; }
+    .p1 { background: #fff6e6; color: #a15c07; }
+    .p2 { background: #e8f1fe; color: #1f6feb; }
+    .px { background: #eef1f5; color: #5c6b7a; }
+    .st { display: inline-block; font-size: 12px; padding: 1px 8px; border-radius: 10px; white-space: nowrap; }
+    .st-yes { background: #e7f6f2; color: #0e7c66; }
+    .st-maybe { background: #fff6e6; color: #a15c07; }
+    .st-no { background: #eef1f5; color: #94a3b8; }
+    .toc { columns: 2; column-gap: 28px; font-size: 13.5px; }
+    .toc a { text-decoration: none; }
+    @media (max-width: 720px) { .toc { columns: 1; } }
+    .legend { font-size: 12.5px; color: #5c6b7a; margin-top: 6px; }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>L2 Protocol 在 DC Switch 中介绍</h1>
+    <p>回答「开发一个数据中心交换机的软件部分，L2 协议部分应该包括哪些」。产品视角（DC 角色 × 协议必要性 × 自研工作量），不是 <code style="color:#7ee0c6">iproute2</code> 命令能力视角。基线 2026-11-30。</p>
+  </header>
+
+  <section>
+    <p class="note"><a href="index.html"><strong>🏠 总导航主页</strong></a>　<a href="project-status.html">需求与进展</a>　<a href="iproute2-protocols.html"><strong>iproute2 协议全景与扩展蓝图</strong></a>　<a href="src-overview.html">src 代码结构</a>　<a href="swss.html">SWSS 详解</a>　<a href="teamd.html">teamd 容器</a>　<a href="teamd-dev-guide.html">teamd 二次开发教程</a>　同内容 Markdown：<a href="l2-dc-protocols.md">l2-dc-protocols.md</a></p>
+    <p class="warn"><strong>证据口径</strong>：文中每一条「SONiC 落点」都是本仓库真实存在、已 grep 确认的文件路径与行号；查不到的一律标注 <strong>待确认</strong>，不写成「已支持」。对应 <a href="project-status.html#sec-tasks-1127">状态板第 2.5 节</a> Phase 1 任务「DC-Switch 中主要部署哪些 L2 Protocol 及作用介绍」。</p>
+  </section>
+
+  <section>
+    <h2>目录</h2>
+    <div class="toc">
+      <a href="#sec-boundary">1. 先划边界：L2 软件部分实际是 4 层</a><br>
+      <a href="#sec-matrix">2. ToR / Leaf / Spine × 协议必要性矩阵</a><br>
+      <a href="#sec-list">3. 协议清单与 SONiC 落点（A–I）</a><br>
+      <a href="#sec-a">　A. VLAN 域划分</a><br>
+      <a href="#sec-b">　B. 链路聚合与双活</a><br>
+      <a href="#sec-c">　C. 环路防护与生成树</a><br>
+      <a href="#sec-d">　D. 二层发现</a><br>
+      <a href="#sec-e">　E. 二层组播</a><br>
+      <a href="#sec-f">　F. 二层安全与准入</a><br>
+      <a href="#sec-g">　G. L2 over L3 Overlay</a><br>
+      <a href="#sec-h">　H. 二层 OAM 与可观测</a><br>
+      <a href="#sec-i">　I. 无损以太网 / DCB（PFC + ETS + Watchdog）</a><br>
+      <a href="#sec-coop">4. 协议协作关系：为什么 DC 的 L2 协议集这么「小」</a><br>
+      <a href="#sec-effort">5. 自研工作量估算（按状态机可复用性分类）</a><br>
+      <a href="#sec-gap">6. 缺口清单</a><br>
+      <a href="#sec-priority">7. 优先级分层与最小可交付顺序</a><br>
+      <a href="#sec-appendix">附录 A/B/C 与变更记录</a>
+    </div>
+  </section>
+
+  <section id="sec-boundary">
+    <h2>1. 先划边界：「L2 协议部分」实际是 4 层</h2>
+    <p>只报协议名会失焦。从代码看，DC 交换机的 L2 软件部分由四层构成，每层的自研难度和可复用程度完全不同：</p>
+    <table>
+      <tr><th style="width:150px;">层</th><th>内容</th><th style="width:300px;">本仓库落点</th><th style="width:130px;">自研难度</th></tr>
+      <tr>
+        <td><strong>① L2 转发机制</strong></td>
+        <td>帧格式 / MTU / Jumbo、MAC 学习与老化、泛洪控制、MAC move 抑制</td>
+        <td><code>fdbsyncd/</code>、<code>orchagent/fdborch.cpp</code>、<code>orchagent/macmoveguard.h</code></td>
+        <td>中（依赖 SAI 能力）</td>
+      </tr>
+      <tr>
+        <td><strong>② L2 协议状态机</strong></td>
+        <td>VLAN、STP、LACP、M-LAG/ICCP、LLDP、MACsec/MKA</td>
+        <td><code>cfgmgr/*mgrd</code>、<code>teamsyncd/</code>、<code>mclagsyncd/</code>、<code>src/libteam/</code></td>
+        <td><strong>高（核心价值所在）</strong></td>
+      </tr>
+      <tr>
+        <td><strong>③ L2 over L3 Overlay</strong></td>
+        <td>VXLAN / EVPN / NVGRE / Geneve</td>
+        <td><code>cfgmgr/vxlanmgr.cpp</code>、<code>orchagent/vxlanorch.cpp</code>、<code>evpnmhorch.h</code>、<code>vnetorch.cpp</code>、<code>nvgreorch.h</code></td>
+        <td>高（EVPN 尤甚）</td>
+      </tr>
+      <tr>
+        <td><strong>④ L2 防护与可观测</strong></td>
+        <td>Storm Control、Port Isolation、CoPP、sFlow/Mirror、BFD</td>
+        <td><code>aclorch.cpp</code>、<code>copporch.cpp</code>、<code>isolationgrouporch.h</code>、<code>pbhorch.h</code>、<code>sfloworch.cpp</code>、<code>bfdorch.cpp</code></td>
+        <td>低-中（多为 SAI 属性下发）</td>
+      </tr>
+    </table>
+    <p class="ok"><strong>关键判断</strong>：第 ② 层是「协议栈」真正的战场，也是 Option 1（基于 SONiC 二次开发）vs Option 2（从 0 开始）的分水岭。第 ①③④ 层在两种路线下工作量差别不大，因为它们大部分是「配置翻译 + SAI 属性下发」，而不是协议状态机。</p>
+  </section>
+
+  <section id="sec-matrix">
+    <h2>2. ToR / Leaf / Spine × 协议必要性矩阵</h2>
+    <p>同一套软件跑在三种角色上，L2 协议需求差别很大。这张表是「软件应该编译进什么」的决策依据，不是「标准里有什么」。</p>
+    <table>
+      <tr><th>协议 / 机制</th><th style="width:74px;">ToR<br>（接入）</th><th style="width:74px;">Leaf<br>（汇聚）</th><th style="width:74px;">Spine<br>（核心）</th><th>说明</th></tr>
+      <tr><td><strong>VLAN 802.1Q</strong>（Access/Trunk/PVID）</td><td><span class="st st-yes">✅ 必选</span></td><td><span class="st st-yes">✅ 必选</span></td><td><span class="st st-no">⬜ 不用</span></td><td>Spine 是纯 L3 转发，无 VLAN 语义</td></tr>
+      <tr><td><strong>FDB / MAC 学习老化</strong></td><td><span class="st st-yes">✅ 必选</span></td><td><span class="st st-yes">✅ 必选</span></td><td><span class="st st-no">⬜ 不用</span></td><td>Spine 不做二层转发</td></tr>
+      <tr><td><strong>LACP 802.1AX</strong></td><td><span class="st st-yes">✅ 必选</span></td><td><span class="st st-yes">✅ 必选</span></td><td><span class="st st-yes">✅ 必选</span></td><td>三角色都需要上行/下行聚合</td></tr>
+      <tr><td><strong>M-LAG / ICCP</strong></td><td><span class="st st-yes">✅ 必选</span></td><td><span class="st st-maybe">🔶 可选</span></td><td><span class="st st-no">⬜ 不用</span></td><td>双 ToR 双活接入的核心</td></tr>
+      <tr><td><strong>LLDP 802.1AB</strong></td><td><span class="st st-yes">✅ 必选</span></td><td><span class="st st-yes">✅ 必选</span></td><td><span class="st st-yes">✅ 必选</span></td><td>布线校验与拓扑自动发现</td></tr>
+      <tr><td><strong>STP / RSTP</strong></td><td><span class="st st-maybe">🔶 兜底</span></td><td><span class="st st-no">⬜ 关闭</span></td><td><span class="st st-no">⬜ 关闭</span></td><td>现代 Clos 无环，STP 只防误接线</td></tr>
+      <tr><td><strong>MSTP / PVST+</strong></td><td><span class="st st-maybe">🔶 兼容存量</span></td><td><span class="st st-no">⬜ 不用</span></td><td><span class="st st-no">⬜ 不用</span></td><td>只为对接传统企业网</td></tr>
+      <tr><td><strong>IGMP/MLD Snooping</strong></td><td><span class="st st-yes">✅ 必选</span></td><td><span class="st st-maybe">🔶 可选</span></td><td><span class="st st-no">⬜ 不用</span></td><td>组播业务（视频/AI 训练分发）才要</td></tr>
+      <tr><td><strong>Storm Control</strong></td><td><span class="st st-yes">✅ 必选</span></td><td><span class="st st-maybe">🔶 建议</span></td><td><span class="st st-no">⬜ 不用</span></td><td>服务器侧故障风暴的第一道闸</td></tr>
+      <tr><td><strong>PFC 802.1Qbb + ETS 802.1Qaz</strong>（DCB 无损以太）</td><td><span class="st st-maybe">🔶 RoCE/AI 才要</span></td><td><span class="st st-maybe">🔶 同左</span></td><td><span class="st st-maybe">🔶 同左</span></td><td>见 <a href="#sec-i">§3-I</a>；一旦开启必须同时做 PFC Watchdog</td></tr>
+      <tr><td><strong>Port Isolation / PVLAN</strong></td><td><span class="st st-yes">✅ 必选</span></td><td><span class="st st-no">⬜ 不用</span></td><td><span class="st st-no">⬜ 不用</span></td><td>同 VLAN 内租户互访禁止</td></tr>
+      <tr><td><strong>MACsec 802.1AE</strong></td><td><span class="st st-no">⬜ 少见</span></td><td><span class="st st-maybe">🔶 DCI 边界</span></td><td><span class="st st-maybe">🔶 DCI 边界</span></td><td>跨机房/跨楼光纤线速加密</td></tr>
+      <tr><td><strong>VXLAN</strong></td><td><span class="st st-yes">✅ VTEP</span></td><td><span class="st st-yes">✅ VTEP</span></td><td><span class="st st-no">⬜ 仅 Underlay</span></td><td>Spine 只跑 IP，不碰 VTEP</td></tr>
+      <tr><td><strong>EVPN（Type-2/3/5）</strong></td><td><span class="st st-maybe">🔶</span></td><td><span class="st st-yes">✅ 必选</span></td><td><span class="st st-maybe">🔶 Reflector</span></td><td>控制面在 Leaf/RR，ToR 视架构</td></tr>
+      <tr><td><strong>EVPN Multi-Homing（Type-1/4）</strong></td><td><span class="st st-maybe">🔶 替代 M-LAG</span></td><td><span class="st st-maybe">🔶</span></td><td><span class="st st-no">⬜</span></td><td>标准化双活，趋势</td></tr>
+      <tr><td><strong>PBH 策略哈希</strong></td><td><span class="st st-maybe">🔶</span></td><td><span class="st st-yes">✅ 必选</span></td><td><span class="st st-yes">✅ 必选</span></td><td>VXLAN 外层熵不足时靠内层哈希</td></tr>
+      <tr><td><strong>CoPP 控制面限速</strong></td><td><span class="st st-yes">✅ 必选</span></td><td><span class="st st-yes">✅ 必选</span></td><td><span class="st st-yes">✅ 必选</span></td><td><strong>所有角色都不能省</strong>，见 <a href="#sec-coop">§4.3</a></td></tr>
+      <tr><td><strong>BFD</strong></td><td><span class="st st-maybe">🔶</span></td><td><span class="st st-yes">✅ 必选</span></td><td><span class="st st-yes">✅ 必选</span></td><td>L3 快速故障检测</td></tr>
+      <tr><td><strong>sFlow / Mirror</strong></td><td><span class="st st-yes">✅ 必选</span></td><td><span class="st st-yes">✅ 必选</span></td><td><span class="st st-maybe">🔶</span></td><td>可观测性基线</td></tr>
+    </table>
+    <p class="legend">图例：<span class="st st-yes">✅ 必选</span>　<span class="st st-maybe">🔶 可选 / 视场景</span>　<span class="st st-no">⬜ 通常不用</span></p>
+    <p class="ok"><strong>由此得出的架构结论</strong>：不存在「一个 L2 协议全集」。合理做法是<strong>按角色裁剪 profile</strong>（ToR / Leaf / Spine 三套 feature set），而不是一次性把所有协议都做进一个二进制。这一点对自研栈的模块划分影响很大。</p>
+  </section>
+
+  <section id="sec-list">
+    <h2>3. 协议清单与 SONiC 落点</h2>
+
+    <h3 id="sec-a">A. VLAN 域划分 — <span class="pri p0">P0</span></h3>
+    <table>
+      <tr><th style="width:190px;">协议</th><th style="width:110px;">标准</th><th>DC 作用</th><th style="width:280px;">本仓库落点</th></tr>
+      <tr><td>VLAN Access / Trunk / PVID</td><td>802.1Q</td><td>ToR 多租户隔离</td><td><code>cfgmgr/vlanmgr.cpp</code> → <code>orchagent/portsorch.cpp</code></td></tr>
+      <tr><td>QinQ 双层标签</td><td>802.1ad</td><td>DCI / 专线透传（S-Tag <code>0x88a8</code>）</td><td>实验台已支持（<code>proto 802.1ad</code>），<strong>SWSS 侧未见</strong></td></tr>
+      <tr><td>VLAN 子接口</td><td>—</td><td>Routed subinterface</td><td><code>src/sonic-swss/lib/subintf.cpp</code></td></tr>
+      <tr><td>Port Isolation / PVLAN</td><td>802.1Q 扩展</td><td>同 VLAN 内服务器互访禁止</td><td><code>orchagent/isolationgrouporch.h</code></td></tr>
+      <tr><td>MVRP 动态 VLAN 注册</td><td>802.1ak</td><td>DC 基本不用</td><td>无</td></tr>
+    </table>
+    <h4>读码结论 A-1：SONiC 没有独立的 <code>VlanOrch</code> 类</h4>
+    <ul>
+      <li><code>vlanmgrd</code> 只做两件事：CONFIG_DB→APPL_DB 翻译，以及建内核 <code>Bridge</code>。
+        <ul>
+          <li><code>cfgmgr/vlanmgr.cpp:19</code> — <code>#define DEFAULT_MTU_STR "9100"</code></li>
+          <li><code>cfgmgr/vlanmgr.cpp:96</code> — <code>IP_CMD + " link set " + DOT1Q_BRIDGE_NAME + " mtu " + DEFAULT_MTU_STR</code></li>
+          <li><code>cfgmgr/vlanmgr.cpp:113</code>（注释形态保留）— <code>ip link set Bridge type bridge no_linklocal_learn 1</code></li>
+        </ul>
+      </li>
+      <li>真正的 SAI VLAN / VLAN_MEMBER 编程全在 <code>orchagent/portsorch.cpp</code>：
+        <ul>
+          <li><code>portsorch.h:270-272</code> — <code>addVlanMember()</code> / <code>removeVlanMember()</code> / <code>isVlanMember()</code></li>
+          <li><code>portsorch.h:432</code> — <code>doVlanMemberTask(Consumer &amp;consumer)</code></li>
+          <li><code>portsorch.h:443</code> — <code>removeDefaultVlanMembers()</code></li>
+          <li><code>portsorch.h:107</code> — <code>struct VlanMemberUpdate</code></li>
+        </ul>
+      </li>
+    </ul>
+    <p class="warn"><code>PortsOrch</code> 已经是巨型类，VLAN、LAG、Port、Bridge、Gearbox 逻辑全塞在一起。<strong>自研时这是明确的重构点</strong>：把 VlanOrch 独立出来，否则 VLAN 与 LAG 的成员关系变更时序会很难推理。</p>
+
+    <h3 id="sec-b">B. 链路聚合与双活 — <span class="pri p0">P0</span>（本项目主线）</h3>
+    <table>
+      <tr><th style="width:170px;">协议</th><th style="width:130px;">标准</th><th>DC 作用</th><th style="width:270px;">本仓库落点</th></tr>
+      <tr><td>静态 LAG</td><td>—</td><td>哑对端（部分服务器/存储）</td><td><code>teamd</code> 的 <code>roundrobin</code> / <code>broadcast</code> runner</td></tr>
+      <tr><td><strong>LACP</strong></td><td>802.1AX（原 802.3ad）</td><td>服务器双上联、ToR↔Leaf 上行</td><td><code>src/libteam/teamd/teamd_runner_lacp.c</code>（已二次开发，补丁 <code>patches/libteam-my-lacp.patch</code>）</td></tr>
+      <tr><td>LAG 哈希 / PBH</td><td>—</td><td>L2/L3/L4 分流、隧道内层哈希</td><td><code>orchagent/pbhorch.h</code></td></tr>
+      <tr><td><strong>M-LAG / vPC</strong></td><td>ICCP RFC 7275</td><td>双 ToR 双活、消除 STP 阻塞口</td><td><code>mclagsyncd/mclaglink.cpp</code> + <code>orchagent/mlagorch.h</code>（<code>class MlagOrch</code>）</td></tr>
+      <tr><td><strong>EVPN Multi-Homing</strong></td><td>RFC 7432 Type-1/4</td><td>M-LAG 的标准化替代（ESI + DF 选举）</td><td><code>orchagent/evpnmhorch.h</code>（<code>class EvpnMhOrch</code>）</td></tr>
+      <tr><td>DualToR / Mux</td><td>—</td><td>云厂商双 ToR 冗余</td><td><code>orchagent/muxorch.h</code></td></tr>
+    </table>
+    <h4>M-LAG 必须讲透的 6 个机制</h4>
+    <ol>
+      <li><strong>Peer-Link</strong> — 跨设备同步通道，承载 ICCP 报文与 BUM 流量兜底转发</li>
+      <li><strong>Keepalive 双主检测</strong> — Peer-Link 断裂时防止两台设备都认为对端死了而双活抢流量</li>
+      <li><strong>ICCP 状态同步</strong>（RFC 7275）— MAC/ARP/STP 状态跨机复制</li>
+      <li><strong>虚拟 System-MAC 欺骗</strong> — 让服务器看到的是一台交换机，LACP 才能协商成功</li>
+      <li><strong>MAC/ARP 同步</strong> — 单边故障倒换时避免重新学习导致流量黑洞</li>
+      <li><strong>单边故障防环隔离</strong> — 故障侧必须停止 Distributing，否则形成环路</li>
+    </ol>
+    <p class="danger"><strong>缺口 B-1</strong>：<code>sonic-iccpd</code> 未 clone。<code>iccpd ↔ mclagsyncd ↔ mlagorch/fdborch ↔ SAI</code> 这条链断在第一环，Phase 2 的四视图分析无法闭环。按 <a href="swss.html">swss.html</a> 第 1 节 FEATURE 表，<code>iccpd</code> 是独立容器（<code>docker-iccpd</code>），不在 swss 容器内。</p>
+
+    <h3 id="sec-c">C. 环路防护与生成树 — <span class="pri p1">P1</span>（DC 只做兜底）</h3>
+    <table>
+      <tr><th style="width:190px;">协议</th><th style="width:130px;">标准</th><th>本仓库落点</th></tr>
+      <tr><td>STP / RSTP</td><td>802.1D / 802.1w</td><td><code>cfgmgr/stpmgr.cpp</code> + <code>orchagent/stporch.h</code>（<code>class StpOrch</code>）</td></tr>
+      <tr><td><strong>PVST+</strong>（Cisco 兼容）</td><td>私有</td><td><code>stpmgr.h:54</code> 枚举 <code>L2_PVSTP</code>；<code>stpmgr.h:180-181</code> <code>portfast</code> / <code>uplink_fast</code> 注释标注 <code>// PVST only</code></td></tr>
+      <tr><td><strong>MSTP</strong></td><td>802.1s</td><td>枚举 <code>L2_MSTP</code>；<code>STP_MST_GLOBAL_CONFIG_MSG</code>(<code>:203</code>) / <code>STP_MST_INST_CONFIG_MSG</code>(<code>:213</code>) / <code>STP_MST_INST_PORT_CONFIG_MSG</code>(<code>:221</code>)</td></tr>
+      <tr><td>BPDU Guard / Root Guard</td><td>—</td><td><code>stpmgr.h:176</code> <code>root_guard</code>、<code>:178</code> <code>bpdu_guard</code>、<code>:179</code> <code>bpdu_guard_do_disable</code></td></tr>
+      <tr><td>桥/端口定时器</td><td>—</td><td><code>stpmgr.h:143-145</code> <code>forward_delay</code> / <code>hello_time</code> / <code>max_age</code></td></tr>
+      <tr><td>ERPS G.8032</td><td>—</td><td>仓库内<strong>无</strong></td></tr>
+      <tr><td>UDLD / DLDP（单通光纤）</td><td>—</td><td>仓库内<strong>无</strong>（DC 有一定价值，见 <a href="#sec-gap">§6</a>）</td></tr>
+      <tr><td>Loopback Detection</td><td>—</td><td>仓库内<strong>无</strong></td></tr>
+    </table>
+    <h4>读码结论 C-1（本文档最重要的一条）：SONiC 的 STP 协议状态机不在 <code>sonic-swss</code> 里</h4>
+<pre><code>cfgmgr/stpmgr.cpp:69    stpd_fd = -1;
+cfgmgr/stpmgr.cpp:219   sendMsgStpd(STP_BRIDGE_CONFIG, sizeof(msg), (void *)&amp;msg);
+cfgmgr/stpmgr.cpp:398   sendMsgStpd(STP_VLAN_CONFIG, len, (void *)msg);
+cfgmgr/stpmgr.cpp:491   sendMsgStpd(STP_MST_GLOBAL_CONFIG, sizeof(msg), (void *)&amp;msg);
+cfgmgr/stpmgr.cpp:544   sendMsgStpd(STP_VLAN_PORT_CONFIG, sizeof(msg), (void *)msg);
+cfgmgr/stpmgr.cpp:753   sendMsgStpd(STP_PORT_CONFIG, len, reinterpret_cast&lt;void *&gt;(msg));</code></pre>
+    <p><code>stpmgrd</code> 只是<strong>配置翻译器</strong>：订 CONFIG_DB，把配置打包成 <code>STP_IPC_MSG</code>（<code>stpmgr.h:100</code>）经 socket 发给一个<strong>外部 <code>stpd</code> 守护进程</strong>，真正的 BPDU 收发、端口状态机、根桥选举都在 <code>stpd</code> 里。这个 <code>stpd</code> 在本仓库四个子模块（<code>libteam</code> / <code>sonic-swss</code> / <code>sonic-sairedis</code> / <code>sonic-utilities</code>）中<strong>都找不到</strong>；按 <a href="swss.html">swss.html</a> 第 1 节 FEATURE 表，<code>stp</code> 是独立容器。</p>
+    <div class="fig">
+      <svg viewBox="0 0 1000 300" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <marker id="ar" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto"><path d="M0,0 L7,3 L0,6 Z" fill="#5c6b7a"/></marker>
+          <marker id="arq" markerWidth="9" markerHeight="9" refX="7" refY="3" orient="auto"><path d="M0,0 L7,3 L0,6 Z" fill="#b42318"/></marker>
+        </defs>
+        <text x="500" y="24" text-anchor="middle" font-size="15" font-weight="700" fill="#0b2545" font-family="Microsoft YaHei">LACP vs STP：协议状态机的位置决定了自研难度</text>
+
+        <!-- LACP row -->
+        <rect x="30" y="52" width="150" height="52" rx="7" fill="#e7f6f2" stroke="#0e7c66"/>
+        <text x="105" y="74" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0e7c66" font-family="Microsoft YaHei">CONFIG_DB</text>
+        <text x="105" y="92" text-anchor="middle" font-size="11" fill="#0e7c66" font-family="Consolas">PORTCHANNEL</text>
+
+        <rect x="220" y="52" width="150" height="52" rx="7" fill="#e7f6f2" stroke="#0e7c66"/>
+        <text x="295" y="74" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0e7c66" font-family="Microsoft YaHei">teammgrd</text>
+        <text x="295" y="92" text-anchor="middle" font-size="11" fill="#0e7c66" font-family="Consolas">cfgmgr/teammgr.cpp</text>
+
+        <rect x="410" y="46" width="180" height="64" rx="7" fill="#0e7c66"/>
+        <text x="500" y="68" text-anchor="middle" font-size="13" font-weight="700" fill="#fff" font-family="Microsoft YaHei">teamd ← 状态机在这</text>
+        <text x="500" y="86" text-anchor="middle" font-size="10.5" fill="#a7f3d0" font-family="Consolas">teamd_runner_lacp.c</text>
+        <text x="500" y="101" text-anchor="middle" font-size="10.5" fill="#a7f3d0" font-family="Microsoft YaHei">libteam · LGPL · 已改通</text>
+
+        <rect x="630" y="52" width="150" height="52" rx="7" fill="#e7f6f2" stroke="#0e7c66"/>
+        <text x="705" y="74" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0e7c66" font-family="Microsoft YaHei">teamsyncd</text>
+        <text x="705" y="92" text-anchor="middle" font-size="11" fill="#0e7c66" font-family="Consolas">APPL_DB LAG_TABLE</text>
+
+        <rect x="820" y="52" width="150" height="52" rx="7" fill="#e7f6f2" stroke="#0e7c66"/>
+        <text x="895" y="74" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0e7c66" font-family="Microsoft YaHei">PortsOrch → SAI</text>
+        <text x="895" y="92" text-anchor="middle" font-size="11" fill="#0e7c66" font-family="Microsoft YaHei">芯片 LAG</text>
+
+        <line x1="180" y1="78" x2="214" y2="78" stroke="#0e7c66" stroke-width="2" marker-end="url(#ar)"/>
+        <line x1="370" y1="78" x2="404" y2="78" stroke="#0e7c66" stroke-width="2" marker-end="url(#ar)"/>
+        <line x1="590" y1="78" x2="624" y2="78" stroke="#0e7c66" stroke-width="2" marker-end="url(#ar)"/>
+        <line x1="780" y1="78" x2="814" y2="78" stroke="#0e7c66" stroke-width="2" marker-end="url(#ar)"/>
+
+        <!-- STP row -->
+        <rect x="30" y="176" width="150" height="52" rx="7" fill="#fde8e8" stroke="#b42318"/>
+        <text x="105" y="198" text-anchor="middle" font-size="12.5" font-weight="700" fill="#b42318" font-family="Microsoft YaHei">CONFIG_DB</text>
+        <text x="105" y="216" text-anchor="middle" font-size="11" fill="#b42318" font-family="Consolas">STP / VLAN_STP</text>
+
+        <rect x="220" y="170" width="150" height="64" rx="7" fill="#fff6e6" stroke="#a15c07"/>
+        <text x="295" y="192" text-anchor="middle" font-size="12.5" font-weight="700" fill="#a15c07" font-family="Microsoft YaHei">stpmgrd</text>
+        <text x="295" y="209" text-anchor="middle" font-size="10.5" fill="#a15c07" font-family="Microsoft YaHei">只是配置翻译器</text>
+        <text x="295" y="225" text-anchor="middle" font-size="10" fill="#a15c07" font-family="Consolas">stpd_fd / sendMsgStpd()</text>
+
+        <rect x="410" y="170" width="180" height="64" rx="7" fill="#fde8e8" stroke="#b42318" stroke-dasharray="6 4"/>
+        <text x="500" y="192" text-anchor="middle" font-size="13" font-weight="700" fill="#b42318" font-family="Microsoft YaHei">外部 stpd ← 状态机在这</text>
+        <text x="500" y="210" text-anchor="middle" font-size="10.5" fill="#b42318" font-family="Microsoft YaHei">独立 stp 容器</text>
+        <text x="500" y="226" text-anchor="middle" font-size="10.5" fill="#b42318" font-weight="700" font-family="Microsoft YaHei">源码不在本仓库 ✗</text>
+
+        <rect x="630" y="176" width="150" height="52" rx="7" fill="#fde8e8" stroke="#b42318"/>
+        <text x="705" y="198" text-anchor="middle" font-size="12.5" font-weight="700" fill="#b42318" font-family="Microsoft YaHei">StpOrch</text>
+        <text x="705" y="216" text-anchor="middle" font-size="11" fill="#b42318" font-family="Consolas">orchagent/stporch.h</text>
+
+        <rect x="820" y="176" width="150" height="52" rx="7" fill="#fde8e8" stroke="#b42318"/>
+        <text x="895" y="198" text-anchor="middle" font-size="12.5" font-weight="700" fill="#b42318" font-family="Microsoft YaHei">SAI → 芯片</text>
+        <text x="895" y="216" text-anchor="middle" font-size="11" fill="#b42318" font-family="Microsoft YaHei">端口阻塞状态</text>
+
+        <line x1="180" y1="202" x2="214" y2="202" stroke="#b42318" stroke-width="2" marker-end="url(#arq)"/>
+        <line x1="370" y1="202" x2="404" y2="202" stroke="#b42318" stroke-width="2" stroke-dasharray="5 3" marker-end="url(#arq)"/>
+        <line x1="590" y1="202" x2="624" y2="202" stroke="#b42318" stroke-width="2" marker-end="url(#arq)"/>
+        <line x1="780" y1="202" x2="814" y2="202" stroke="#b42318" stroke-width="2" marker-end="url(#arq)"/>
+
+        <text x="295" y="152" text-anchor="middle" font-size="11.5" fill="#0e7c66" font-weight="700" font-family="Microsoft YaHei">▲ LACP：状态机开源可改（已验证）</text>
+        <text x="295" y="262" text-anchor="middle" font-size="11.5" fill="#b42318" font-weight="700" font-family="Microsoft YaHei">▼ STP：状态机在外部 stpd，源码缺失</text>
+      </svg>
+      <figcaption>图 1　同样是「L2 协议」，LACP 与 STP 在 SONiC 中的实现位置和可获得性完全不同</figcaption>
+    </div>
+    <p class="warn">同时注意 SONiC 支持 <code>L2_PVSTP</code>（Per-VLAN STP，Cisco 兼容）与 <code>L2_MSTP</code> 两种模式，而 Linux 内核原生 bridge 只有单实例 STP，社区 <code>mstpd</code> 才提供 MSTP。自研若要 PVST+，等于要从零写 per-VLAN 实例状态机。</p>
+
+    <h3 id="sec-d">D. 二层发现 — <span class="pri p1">P1</span></h3>
+    <table>
+      <tr><th style="width:130px;">协议</th><th style="width:110px;">标准</th><th>DC 作用</th><th style="width:230px;">落点</th></tr>
+      <tr><td><strong>LLDP</strong></td><td>802.1AB</td><td>布线校验、拓扑自动发现、DCBX 能力协商载体</td><td><code>docker-lldp</code> 容器（<code>lldpd</code>）</td></tr>
+      <tr><td>CDP</td><td>Cisco 私有</td><td>对接存量 Cisco 设备</td><td>待确认</td></tr>
+    </table>
+    <p class="danger"><strong>缺口 D-1</strong>：<code>sonic-lldp</code> 未纳入本仓库子模块。<a href="iproute2-protocols.html">iproute2-protocols.html</a> 已规划 <code>lldpcli show neighbors -f json</code> 探针，但目前只是规划，无实现对照。</p>
+    <p class="note">LLDP 在 DC 的实际价值常被低估：它是<strong>唯一能在装机阶段自动验证「这根线是不是插对了口」的协议</strong>，也是 M-LAG / EVPN MH 判断物理邻居的基础。自研栈应把它当 P1 而非可选。</p>
+
+    <h3 id="sec-e">E. 二层组播 — <span class="pri p2">P2</span>（<strong>待确认</strong>）</h3>
+    <table>
+      <tr><th style="width:210px;">协议</th><th style="width:120px;">标准</th><th>DC 作用</th></tr>
+      <tr><td>IGMPv2/v3 Snooping</td><td>RFC 3376</td><td>组播流量按端口裁剪，避免泛洪</td></tr>
+      <tr><td>MLD Snooping</td><td>RFC 4541</td><td>IPv6 组播</td></tr>
+      <tr><td>IGMP Querier</td><td>—</td><td>无路由器时维持组成员关系</td></tr>
+      <tr><td>Fast-Leave</td><td>—</td><td>快速离开，减少无效流量</td></tr>
+    </table>
+    <p class="danger"><strong>读码结论 E-1（重要，避免误写）</strong>：<code>igmp_snooping</code> / <code>IGMP_SNOOPING</code> / <code>mld_snooping</code> 在 <code>src/sonic-swss</code> 与 <code>src/sonic-utilities</code> 中<strong>均为零命中</strong>（grep 全仓验证）。即：这两个 submodule 快照里没有组播侦听的配置处理逻辑。落点在别的仓库（可能是 <code>sonic-buildimage</code> 的其他组件），或依赖 SAI/芯片默认行为。<strong>在任何对外材料中不得写成「SONiC 已支持 IGMP Snooping」</strong>，需先查 <code>sonic-buildimage</code> 全树确认。</p>
+
+    <h3 id="sec-f">F. 二层安全与准入</h3>
+    <table>
+      <tr><th style="width:210px;">协议 / 机制</th><th style="width:130px;">标准</th><th>本仓库落点</th><th style="width:88px;">状态</th></tr>
+      <tr><td><strong>MACsec + MKA</strong></td><td>802.1AE / 802.1X-2020</td><td><code>cfgmgr/macsecmgr.cpp</code> + <code>orchagent/macsecorch.h</code>（<code>class MACsecOrch</code> / <code>MACsecOrchContext</code>，依赖 <code>wpa_supplicant</code>）</td><td><span class="st st-yes">✅ 已确认</span></td></tr>
+      <tr><td><strong>Storm Control</strong></td><td>—</td><td>完整链路已验证，见下</td><td><span class="st st-yes">✅ 已确认</span></td></tr>
+      <tr><td><strong>CoPP 控制面限速</strong></td><td>—</td><td><code>orchagent/copporch.cpp</code> + <code>cfgmgr/coppmgr.cpp</code></td><td><span class="st st-yes">✅ 已确认</span></td></tr>
+      <tr><td>Port Security（MAC 数量限制）</td><td>—</td><td>仓库内未见</td><td><span class="st st-maybe">⬜ 待确认</span></td></tr>
+      <tr><td>DHCP Snooping + Option 82</td><td>—</td><td>不在 swss；DHCP 走独立 <code>dhcp_relay</code> 容器（<code>tests/mock_tests/copp_cfg.json:94</code> 有 <code>dhcp_relay</code> trap 组）</td><td><span class="st st-maybe">⬜ 待确认</span></td></tr>
+      <tr><td>Dynamic ARP Inspection</td><td>—</td><td>仓库内未见</td><td><span class="st st-maybe">⬜ 待确认</span></td></tr>
+      <tr><td>IP Source Guard</td><td>—</td><td>仓库内未见</td><td><span class="st st-maybe">⬜ 待确认</span></td></tr>
+      <tr><td>802.1X NAC</td><td>—</td><td>接入层多用，DC 内少见</td><td><span class="st st-no">⬜ 不做</span></td></tr>
+    </table>
+    <h4>Storm Control 完整链路（已逐段验证）</h4>
+<pre><code>CLI    src/sonic-utilities/config/main.py:961  storm_control_set_entry(port_name, kbps, storm_type, namespace)
+       src/sonic-utilities/config/main.py:974  config_db.get_entry('PORT_STORM_CONTROL', key)
+                ↓
+CONFIG_DB      PORT_STORM_CONTROL | &lt;port&gt; | &lt;storm_type&gt;  { "kbps": ... }
+                ↓
+orchagent      → SAI policer
+       src/sonic-swss/tests/test_storm_control.py:135-139
+         SAI_PORT_ATTR_BROADCAST_STORM_CONTROL_POLICER_ID
+         SAI_PORT_ATTR_FLOOD_STORM_CONTROL_POLICER_ID       (unknown-unicast)
+         SAI_PORT_ATTR_MULTICAST_STORM_CONTROL_POLICER_ID</code></pre>
+    <p>支持三类：<code>broadcast</code> / <code>unknown-unicast</code> / <code>unknown-multicast</code>（<code>tests/test_storm_control.py:194-199</code>）。前置校验 <code>storm_control_interface_validate()</code> 与 <code>is_storm_control_supported()</code>（<code>config/main.py:933</code> / <code>:950</code>），说明<strong>并非所有平台都支持</strong>，自研时需按 ASIC 能力做降级。</p>
+
+    <h3 id="sec-g">G. L2 over L3 Overlay — <span class="pri p0">P0</span>（现代 DC 大二层主力）</h3>
+    <table>
+      <tr><th style="width:150px;">协议</th><th style="width:120px;">标准</th><th>本仓库落点</th><th style="width:230px;">实验台覆盖</th></tr>
+      <tr><td><strong>VXLAN</strong></td><td>RFC 7348</td><td><code>cfgmgr/vxlanmgr.cpp</code> + <code>orchagent/vxlanorch.cpp</code></td><td><span class="st st-yes">✅</span> <code>scripts/vxlan-dc-lab.sh</code>，2-Spine×3-Leaf×3-Host，VNI 100，多 VTEP 头端复制</td></tr>
+      <tr><td><strong>EVPN</strong></td><td>RFC 7432 / 8365</td><td><code>orchagent/evpnmhorch.h</code>（Type-1/4 MH）；Type-2/3/5 靠 FRR <code>bgpd</code></td><td><span class="st st-maybe">🔶 未落</span></td></tr>
+      <tr><td>VxLAN VNet</td><td>微软</td><td><code>orchagent/vnetorch.cpp</code>（VNET / VNET_BRIDGE）</td><td><span class="st st-no">⬜</span></td></tr>
+      <tr><td>NVGRE</td><td>微软</td><td><code>orchagent/nvgreorch.h</code></td><td><span class="st st-no">⬜</span></td></tr>
+      <tr><td>Geneve</td><td>—</td><td><code>cfgmgr/tunnelmgr.cpp</code>；<a href="iproute2-protocols.html">iproute2-protocols.html</a> 标为「待扩展（纯内核）」</td><td><span class="st st-no">⬜</span></td></tr>
+      <tr><td>EoGRE (GRETAP) / L2TPv3</td><td>—</td><td>同上</td><td><span class="st st-no">⬜</span></td></tr>
+      <tr><td>Tunnel Decap</td><td>—</td><td><code>orchagent/tunneldecaporch.h</code></td><td><span class="st st-no">⬜</span></td></tr>
+    </table>
+    <h4>EVPN 路由类型速查（自研必背）</h4>
+    <table>
+      <tr><th style="width:70px;">Type</th><th style="width:250px;">名称</th><th>用途</th></tr>
+      <tr><td>1</td><td>Ethernet A-D</td><td>Multi-Homing 快速收敛 / mass withdrawal</td></tr>
+      <tr><td>2</td><td>MAC/IP Advertisement</td><td>主机 MAC + IP 学习（替代泛洪）</td></tr>
+      <tr><td>3</td><td>Inclusive Multicast Ethernet Tag</td><td>VTEP 自动发现、BUM 复制列表</td></tr>
+      <tr><td>4</td><td>Ethernet Segment</td><td>MH 的 DF（Designated Forwarder）选举</td></tr>
+      <tr><td>5</td><td>IP Prefix</td><td>L3VPN / 分布式对称 IRB 网关路由</td></tr>
+    </table>
+
+    <h3 id="sec-h">H. 二层 OAM 与可观测 — <span class="pri p1">P1</span></h3>
+    <table>
+      <tr><th style="width:210px;">协议</th><th style="width:120px;">标准</th><th>落点</th></tr>
+      <tr><td>BFD</td><td>RFC 5880</td><td><code>orchagent/bfdorch.cpp</code></td></tr>
+      <tr><td>sFlow</td><td>—</td><td><code>orchagent/sfloworch.cpp</code> + <code>cfgmgr/sflowmgr.cpp</code></td></tr>
+      <tr><td>端口镜像</td><td>—</td><td><code>orchagent/mirrororch.cpp</code></td></tr>
+      <tr><td>TWAMP</td><td>RFC 5357</td><td><code>orchagent/twamporch.cpp</code></td></tr>
+      <tr><td>Debug Counter / 丢包定位</td><td>—</td><td><code>orchagent/debugcounterorch.cpp</code>、<code>orchagent/drop_monitor.lua</code></td></tr>
+      <tr><td>DTel（数据面遥测）</td><td>—</td><td><code>orchagent/dtelorch.cpp</code></td></tr>
+      <tr><td>CFM 802.1ag / Y.1731</td><td>—</td><td>仓库内<strong>无</strong>（DCI 场景才需要）</td></tr>
+      <tr><td>EFM 802.3ah</td><td>—</td><td>仓库内<strong>无</strong></td></tr>
+    </table>
+
+    <h3 id="sec-i">I. 无损以太网 / DCB — <span class="pri p1">P1</span>（RoCE 与 AI 训练场景为 <span class="pri p0">P0</span>）</h3>
+    <p>严格说 PFC/ETS 属于 802.1Q 的 DCB（Data Center Bridging）扩展，是<strong>二层流控</strong>而非独立协议，但它决定了 DC 交换机能否承载 RDMA，必须单列。</p>
+    <table>
+      <tr><th style="width:190px;">机制</th><th style="width:100px;">标准</th><th style="width:230px;">作用</th><th>本仓库落点</th></tr>
+      <tr><td><strong>PFC</strong> 基于优先级的流控</td><td>802.1Qbb</td><td>按 CoS 队列发 PAUSE 帧，实现无损转发（RoCEv2 前提）</td><td><code>orchagent/portsorch.cpp:2552</code> <code>SAI_PORT_ATTR_PRIORITY_FLOW_CONTROL</code>；<code>:2556</code> <code>..._TX</code>；<code>:1415</code>/<code>:2637</code> <code>..._MODE</code>；<code>:1421</code>/<code>:2662</code> <code>..._RX</code></td></tr>
+      <tr><td>PFC 能力探测</td><td>—</td><td>不同 ASIC 支持的队列数/方向不同</td><td><code>orchagent/port/port_capabilities.cpp:33-36</code>（<code>queryPortAttrCapabilities</code> 逐项查 pfc/pfcTx/pfcRx/pfcMode）</td></tr>
+      <tr><td><strong>ETS</strong> 带宽分配</td><td>802.1Qaz</td><td>队列间按权重分配带宽、严格优先级</td><td><code>orchagent/qosorch.h:187</code> <code>class QosOrch</code>；<code>:16</code> <code>const string pfc_enable_name = "pfc_enable"</code></td></tr>
+      <tr><td>Buffer / 水线管理</td><td>—</td><td>无损队列的 headroom、共享池划分</td><td><code>cfgmgr/buffermgr.cpp</code> + <code>buffermgrdyn.cpp</code>（动态水线）→ <code>orchagent/bufferorch.h:99</code> <code>class BufferOrch</code></td></tr>
+      <tr><td><strong>PFC Watchdog</strong></td><td>—</td><td>检测 PFC 风暴/死锁并强制恢复</td><td><code>orchagent/pfcwdorch.h:66</code> <code>class PfcWdBaseOrch</code>；<code>pfcwdhworch.h:28</code> <code>PfcWdHwOrch</code>（硬件看门狗）；<code>pfcwdsworch.h:16</code> <code>PfcWdSwOrch</code>（软件看门狗）</td></tr>
+      <tr><td>Watermark 遥测</td><td>—</td><td>队列/PG 水线观测</td><td><code>orchagent/watermarkorch.cpp</code></td></tr>
+    </table>
+    <h4>读码结论 I-1：PFC Watchdog 的死锁恢复动作是模板化可插拔的</h4>
+<pre><code>orchagent/pfcwdsworch.cpp:862-865
+  template class PfcWdSwOrch&lt;PfcWdZeroBufferHandler, PfcWdLossyHandler&gt;;
+  template class PfcWdSwOrch&lt;PfcWdAclHandler,        PfcWdLossyHandler&gt;;
+  template class PfcWdSwOrch&lt;PfcWdDlrHandler,        PfcWdDlrHandler&gt;;
+  template class PfcWdSwOrch&lt;PfcWdDlrHandler,        PfcWdActionHandler&gt;;</code></pre>
+    <p>两个模板参数分别是<strong>检测动作</strong>与<strong>恢复动作</strong>，SONiC 提供了四类 handler：</p>
+    <ul>
+      <li><code>PfcWdZeroBufferHandler</code> — 把死锁队列的 buffer 清零，强制丢弃</li>
+      <li><code>PfcWdAclHandler</code> — 下 ACL 丢弃该队列流量</li>
+      <li><code>PfcWdLossyHandler</code> — 把无损队列降级为有损（停止发 PFC PAUSE）</li>
+      <li><code>PfcWdDlrHandler</code> / <code>PfcWdActionHandler</code> — Deadlock Detection &amp; Recovery</li>
+    </ul>
+    <p class="ok"><strong>这是自研栈最值得抄的设计</strong>：死锁恢复策略与检测逻辑解耦，可按 ASIC 能力选择。若把恢复动作写死在检测循环里，换芯片就得重写。</p>
+    <h4>CLI 与 DB 链路（已验证）</h4>
+<pre><code>src/sonic-utilities/pfcwd/main.py:142   class PfcwdCli
+                                  :63   CONFIG_DB_PFC_WD_TABLE_NAME = 'PFC_WD'
+                                  :64   STATE_DB_PFC_WD_STATE_TABLE = 'PFC_WD_STATE_TABLE'
+                                  :65   STATE_DB_PFC_WD_HW_STATE_TABLE = 'PFC_WD_HW_STATE'
+                                  :360  config_db.get_entry(PORT_QOS_MAP, port).get('pfc_enable')</code></pre>
+    <ul>
+      <li><code>PFC_WD|GLOBAL</code> 为 per-ASIC 全局配置（<code>pfcwd/main.py:243</code>，注释见 <code>:248</code>）；<strong>硬件看门狗忽略 <code>PFC_WD|GLOBAL</code></strong>（<code>:300</code>），必须逐口配。</li>
+      <li>死锁事件通过计数器暴露：<code>PFC_WD_QUEUE_STATS_DEADLOCK_DETECTED</code> / <code>_RESTORED</code>（<code>:46</code>，映射到 CLI 的 <code>STORM DETECTED/RESTORED</code> 列）。</li>
+      <li>硬件定时器有 range 约束，由 <code>sonic-pfcwd.yang</code> 定义（<code>:68</code> 注释）。</li>
+    </ul>
+    <h4>告警语义对照（<code>:46-50</code>，可直接复用于自研 Telemetry）</h4>
+    <table>
+      <tr><th style="width:200px;">CLI 列名</th><th>COUNTERS_DB 计数器</th></tr>
+      <tr><td>STORM DETECTED/RESTORED</td><td><code>PFC_WD_QUEUE_STATS_DEADLOCK_DETECTED</code> / <code>_DEADLOCK_RESTORED</code></td></tr>
+      <tr><td>TX OK/DROP</td><td><code>PFC_WD_QUEUE_STATS_TX_PACKETS</code> / <code>_TX_DROPPED_PACKETS</code></td></tr>
+      <tr><td>RX OK/DROP</td><td><code>PFC_WD_QUEUE_STATS_RX_PACKETS</code> / <code>_RX_DROPPED_PACKETS</code></td></tr>
+      <tr><td>TX LAST OK/DROP</td><td><code>..._TX_PACKETS_LAST</code> / <code>..._TX_DROPPED_PACKETS_LAST</code></td></tr>
+      <tr><td>RX LAST OK/DROP</td><td><code>..._RX_PACKETS_LAST</code> / <code>..._RX_DROPPED_PACKETS_LAST</code></td></tr>
+    </table>
+    <p class="danger"><strong>关键风险（务必写进设计约束）</strong>：PFC 一旦开启而<strong>没有</strong>配 Watchdog，一个故障网卡的持续 PAUSE 帧会沿路径逐跳反压，最终<strong>把整个 Pod 的无损队列全部堵死</strong>——这是 DC 运维中最著名的「PFC 风暴」级联故障。SONiC 把 <code>pfcwd*orch</code> 做成三套实现（base/hw/sw）正是为此。<strong>自研栈若做 PFC，Watchdog 必须与 PFC 同期交付，不能作为后续迭代项。</strong></p>
+  </section>
+
+  <section id="sec-coop">
+    <h2>4. 协议协作关系：为什么现代 DC 的 L2 协议集这么「小」</h2>
+
+    <h3>4.1 LAG/M-LAG 吃掉 STP 的阻塞口</h3>
+    <p>传统二层：STP 通过<strong>阻塞端口</strong>破环 → 一半上行带宽浪费。<br>
+    Clos + LAG：拓扑本身无环（每条链路都在一个聚合组里）→ <strong>STP 无事可做</strong>。</p>
+    <p>所以 DC 里 STP 的定位从「转发路径计算协议」降级为「<strong>误接线保险丝</strong>」：正常运行时全网 STP 端口都是 Forwarding，只有运维插错线形成环路时才触发阻塞。这也解释了为什么 SONiC 把 STP 放进独立 FEATURE 容器（<code>stp</code>），默认可以不起。</p>
+
+    <h3>4.2 VXLAN 让 STP 彻底退场</h3>
+    <p>VXLAN 把二层帧塞进 UDP 走三层 Underlay：</p>
+    <ul>
+      <li>大二层广播域被切成一个个 VNI，<strong>物理层不再有跨机架的二层环路</strong></li>
+      <li>BUM 流量靠头端复制或 P2MP 复制，不靠泛洪学习</li>
+      <li>MAC 地址由 EVPN Type-2 <strong>控制面学习</strong>，不靠数据面泛洪 → FDB 表规模从「全网 MAC」降到「本机 VTEP 挂载 MAC」</li>
+    </ul>
+    <p class="ok"><strong>结论</strong>：Spine 层可以完全不实现 VLAN/FDB/STP，只实现 L3 + ECMP + PBH。<strong>这是 <a href="#sec-matrix">§2 矩阵</a>里 Spine 列大片 ⬜ 的根本原因。</strong></p>
+
+    <h3>4.3 为什么 CoPP 是所有角色的 P0</h3>
+    <p>L2 协议报文（LACPDU、BPDU、LLDP、ICCP、IGMP）<strong>全部要送 CPU 处理</strong>。没有 CoPP 限速：</p>
+    <p class="danger">一台服务器故障发出广播风暴 → CPU 被打满 → LACPDU 处理超时 → <strong>健康的 LAG 被误判超时踢出</strong> → 故障从一个 VLAN 扩散到整个 Pod</p>
+    <p>这是 L2 协议栈的<strong>级联失效</strong>典型路径。<code>cfgmgr/coppmgr.cpp</code> + <code>orchagent/copporch.cpp</code> 存在的意义就在这里。自研栈若先做协议状态机、后做 CoPP，会在压测阶段被这个问题反复打回。</p>
+
+    <h3>4.4 PFC 与 CoPP：两条独立的级联失效路径</h3>
+    <p><a href="#sec-coop">§4.3</a> 讲的是「控制面被打爆 → 协议误判」，PFC 讲的是「数据面反压 → 全网拥塞」：</p>
+    <table>
+      <tr><th style="width:110px;"></th><th>CoPP 缺失</th><th>PFC Watchdog 缺失</th></tr>
+      <tr><td>触发源</td><td>广播风暴 / 控制报文洪泛</td><td>单网卡故障持续发 PAUSE 帧</td></tr>
+      <tr><td>传播方式</td><td>CPU 过载，本机协议超时</td><td>逐跳反压，沿路径扩散</td></tr>
+      <tr><td>失效范围</td><td>本机 LAG/STP 误收敛</td><td>整个 Pod 的无损队列堵死</td></tr>
+      <tr><td>防护手段</td><td><code>copporch</code> 限速</td><td><code>pfcwd*orch</code> 检测 + 强制恢复</td></tr>
+    </table>
+    <p class="warn">两者都属于「<strong>协议本身正确，但缺少自我保护就会级联放大</strong>」的类型。自研栈排期时，<strong>CoPP 与 PFC Watchdog 必须与对应协议同期交付</strong>，不能列为后续优化项。</p>
+
+    <h3>4.5 M-LAG → EVPN Multi-Homing 的演进动因</h3>
+    <table>
+      <tr><th style="width:130px;">维度</th><th>M-LAG（ICCP）</th><th>EVPN MH（Type-1/4）</th></tr>
+      <tr><td>标准化</td><td>半私有（各厂商 ICCP 实现有差异）</td><td>RFC 7432 标准</td></tr>
+      <tr><td>双活范围</td><td>一对设备（Peer-Link 限制）</td><td>任意 N 台（ESI 组）</td></tr>
+      <tr><td>状态同步</td><td>专用 Peer-Link</td><td>走 BGP，无需专线</td></tr>
+      <tr><td>故障收敛</td><td>依赖 ICCP 同步时延</td><td>Type-1 mass withdrawal，亚秒</td></tr>
+      <tr><td>与 Overlay 协同</td><td>需额外配置 Anycast VTEP</td><td>原生一体</td></tr>
+    </table>
+    <p class="note"><strong>趋势判断</strong>：新建 DC 优先 EVPN MH，M-LAG 主要用于「服务器侧仍跑传统 LACP、暂时不上 Overlay」的过渡场景。但两者在 SONiC 里都有实现（<code>mlagorch.h</code> 与 <code>evpnmhorch.h</code>），自研栈建议<strong>先 M-LAG（可对照 sonic-iccpd）再 EVPN MH</strong>，因为 M-LAG 的调试可见性更好。</p>
+  </section>
+
+  <section id="sec-effort">
+    <h2>5. 自研工作量估算（按「状态机可复用性」分类）</h2>
+    <p>这张表直接服务于 Option 1 vs Option 2 决策。</p>
+    <table>
+      <tr><th style="width:200px;">类别</th><th style="width:180px;">协议</th><th>开源可复用性</th><th style="width:220px;">自研判断</th></tr>
+      <tr>
+        <td rowspan="4"><strong>A. 已有成熟开源<br>可复用/可改</strong></td>
+        <td>LACP 802.1AX</td>
+        <td><code>libteam</code>/<code>teamd</code> LGPL，<strong>本项目已改通</strong> <code>teamd_runner_lacp.c</code> 并验证故障倒换</td>
+        <td>复用 + 定制日志/超时边界</td>
+      </tr>
+      <tr><td>LLDP 802.1AB</td><td><code>lldpd</code>（ISC/BSD），成熟</td><td>直接复用</td></tr>
+      <tr><td>VXLAN 数据面</td><td>Linux 内核原生</td><td>复用</td></tr>
+      <tr><td>EVPN 控制面</td><td>FRR <code>bgpd</code>（GPLv2），成熟</td><td>复用，注意 License 传染</td></tr>
+      <tr>
+        <td rowspan="2"><strong>B. SONiC 有实现<br>但源码不在手上</strong></td>
+        <td>STP/RSTP/MSTP/PVST+</td>
+        <td>外部 <code>stpd</code>，<strong>本仓库无源码</strong>（见 <a href="#sec-c">§3-C 读码结论 C-1</a>）</td>
+        <td><strong>需自研或找替代</strong>（<code>mstpd</code> 仅覆盖内核 bridge，不支持 ASIC offload）</td>
+      </tr>
+      <tr><td>M-LAG / ICCP</td><td><code>sonic-iccpd</code>，<strong>未 clone</strong></td><td>需先拉取评估</td></tr>
+      <tr>
+        <td><strong>C. 主要是 SAI 属性下发<br>非协议状态机</strong></td>
+        <td>VLAN、FDB、Storm Control、Port Isolation、MACsec、PBH、sFlow、Mirror</td>
+        <td>SONiC 实现清晰可读（本文档已定位到文件行号）</td>
+        <td>工作量在 SAI 适配层，不在协议层</td>
+      </tr>
+      <tr>
+        <td><strong>C′. SAI 属性下发<br>+ 独立守护逻辑</strong></td>
+        <td>PFC 802.1Qbb、ETS 802.1Qaz、Buffer 水线</td>
+        <td>PFC/ETS 本身是属性下发；但 <strong>PFC Watchdog 有真实的检测与恢复逻辑</strong>（<code>pfcwdsworch.cpp:862-865</code> 四类 handler 模板）</td>
+        <td>属性部分易，Watchdog 需专门排期，且<strong>必须与 PFC 同期交付</strong></td>
+      </tr>
+      <tr>
+        <td rowspan="3"><strong>D. 完全自研<br>无参考</strong></td>
+        <td>IGMP/MLD Snooping</td>
+        <td><strong>本仓库零命中</strong>（见 <a href="#sec-e">§3-E</a>）</td>
+        <td>需先确认 SONiC 全树是否真有</td>
+      </tr>
+      <tr><td>UDLD / Loopback Detection</td><td>仓库内无</td><td>若产品要，纯自研</td></tr>
+      <tr><td>Port Security / DHCP Snooping / DAI / IPSG</td><td>仓库内无</td><td>视产品定位决定做不做</td></tr>
+    </table>
+    <p class="ok"><strong>结论倾向</strong>：真正必须从零写的 L2 协议状态机只有 <strong>STP（若产品要 MSTP/PVST+）</strong> 和 <strong>M-LAG/ICCP（若不采用 EVPN MH）</strong> 两项。其余要么是复用开源（LACP/LLDP/EVPN），要么是 SAI 属性下发（VLAN/FDB/Storm Control）。</p>
+    <p class="warn"><strong>这对 Option 1 vs Option 2 的含义</strong>：Option 2（从 0 开始）的主要增量成本集中在 B、D 两类，而不是全部 L2 协议。反过来说，Option 1 的价值也主要体现在 B 类（能直接拿到 <code>stpd</code> / <code>iccpd</code> 的成熟实现），A、C 类两种路线差别不大。</p>
+  </section>
+
+  <section id="sec-gap">
+    <h2>6. 缺口清单（阻塞后续 Phase 的硬依赖）</h2>
+    <table>
+      <tr><th style="width:40px;">#</th><th style="width:250px;">缺口</th><th style="width:290px;">影响</th><th>动作</th></tr>
+      <tr><td>1</td><td><code>sonic-iccpd</code> 未 clone</td><td>M-LAG 链路断在第一环，Phase 2 四视图分析无法闭环</td><td>clone 后打通 <code>iccpd ↔ mclagsyncd ↔ mlagorch/fdborch ↔ SAI</code></td></tr>
+      <tr><td>2</td><td>外部 <code>stpd</code> 源码不在仓库</td><td>无法判断 STP 状态机是自研还是复用</td><td>查 <code>sonic-buildimage</code> 的 <code>dockers/docker-stp</code> 与 <code>platform/</code> 下的 STP 包来源</td></tr>
+      <tr><td>3</td><td><code>sonic-lldp</code> 未纳入</td><td>LLDP 只能按标准写，无 SONiC 实现对照</td><td>需要时再拉</td></tr>
+      <tr><td>4</td><td>IGMP/MLD Snooping 落点未确认</td><td>不能写成已支持</td><td>查 <code>sonic-buildimage</code> 全树 + CONFIG_DB <code>VLAN</code> 表 schema</td></tr>
+      <tr><td>5</td><td>QinQ / Port Security / DHCP Snooping / DAI / IPSG 在 SONiC 中是否支持未确认</td><td>影响 §3-F 的完整性</td><td>本仓库只有 4 个子模块，需查全树</td></tr>
+      <tr><td>6</td><td><code>sonic-swss-common</code> 未 clone</td><td><code>libswsscommon</code>（Redis 连接、ProducerStateTable、NetLink 封装）看不到，影响 Runtime Model 分析</td><td>见 <a href="swss.html">swss.html</a> 第 2 节已记录</td></tr>
+    </table>
+  </section>
+
+  <section id="sec-priority">
+    <h2>7. 优先级分层（自研栈 MVP 视角）</h2>
+    <table>
+      <tr><th style="width:120px;">层级</th><th>协议</th></tr>
+      <tr><td><span class="pri p0">P0 必须有</span></td><td>VLAN 802.1Q · FDB/MAC 学习 · LACP/LAG · VXLAN · CoPP · Storm Control</td></tr>
+      <tr><td><span class="pri p1">P1 双活与运维</span></td><td>M-LAG（ICCP） · LLDP · STP 兜底（RSTP 即可） · MACsec · BFD/sFlow · Port Isolation · <strong>PFC/ETS + PFC Watchdog</strong>（承载 RoCE 或 AI 训练流量时升级为 <span class="pri p0">P0</span>，且 Watchdog 不可拆分交付）</td></tr>
+      <tr><td><span class="pri p2">P2 演进/按需</span></td><td>EVPN Multi-Homing（替代 M-LAG） · QinQ · MSTP/PVST+ · IGMP Snooping · PBH · NVGRE/Geneve · EVPN Type-5 分布式网关</td></tr>
+      <tr><td><span class="pri px">可不做</span></td><td>MVRP · ERPS/G.8032 · CFM/Y.1731 · DHCP Snooping/DAI/IPSG（DC 内多由控制器或主机侧承担）· 802.1X NAC</td></tr>
+    </table>
+    <h3>建议的最小可交付顺序</h3>
+<pre><code>VLAN + FDB  →  LACP（复用 teamd）  →  CoPP + Storm Control  →  VXLAN
+                                                            ↓
+        EVPN  ←  STP 兜底  ←  M-LAG  ←  LLDP  ←─────────────┘</code></pre>
+    <p class="note"><strong>理由</strong>：前四项就能撑起一个可用的 ToR；LLDP 让装机可验证；M-LAG 与 STP 是双活与兜底，可以晚一步；EVPN 是架构升级，最后做。</p>
+    <p class="warn">若产品定位含 RDMA / AI 训练，<code>PFC + ETS + Buffer 水线 + PFC Watchdog</code> 应作为独立分支与 <code>VXLAN</code> 并行推进，不要排在 <code>EVPN</code> 之后——无损网络的调试周期长，压后会把风险堆到项目末期。</p>
+  </section>
+
+  <section id="sec-appendix">
+    <h2>附录 A：与 <code>iproute2-protocols.html</code> 的分工</h2>
+    <p><a href="iproute2-protocols.html#sec-l2">iproute2-protocols.html 第 2 节</a>的 L2 矩阵是<strong>按「<code>ip</code> 命令能做什么」组织的</strong>（内核/实验台视角），覆盖：802.1Q VLAN 子接口、802.1ad QinQ、VLAN-aware bridge &amp; FDB、Team/Bond、MACVLAN/IPVLAN、MACsec、LLDP/STP/M-LAG 概述。</p>
+    <p class="ok"><strong>两者关系</strong>：那份文档回答「<strong>本地实验台能仿真出哪些 L2 行为</strong>」，本文档回答「<strong>一台 DC 交换机软件应该实现哪些 L2 协议、按什么优先级</strong>」。前者是工具能力清单，后者是产品需求清单。做协议验证时先查本文档定优先级，再查 <a href="iproute2-protocols.html">iproute2-protocols.html</a> 找对应的内核仿真手段。</p>
+    <table>
+      <tr><th style="width:220px;">待测协议</th><th>内核仿真手段</th></tr>
+      <tr><td>LACP 超时状态机</td><td><code>tc qdisc ... netem loss 100%</code> 模拟「单纤黑洞静默丢包」——物理口 carrier 仍 UP 但收不到 LACPDU，专测 Fast Timeout(3s) / Slow Timeout(90s)</td></tr>
+      <tr><td>VLAN / FDB</td><td><code>ip link add br0 type bridge vlan_filtering 1</code> + <code>bridge vlan</code> / <code>bridge fdb</code></td></tr>
+      <tr><td>QinQ</td><td><code>ip link add ... type vlan proto 802.1ad id 100</code></td></tr>
+      <tr><td>VXLAN</td><td><code>ip link add vxlan100 type vxlan id 100 local ... remote ... dstport 4789</code></td></tr>
+      <tr><td>MACsec</td><td><code>ip link add ... type macsec encrypt on</code> + <code>ip macsec add</code></td></tr>
+      <tr><td>LLDP</td><td>装 <code>lldpd</code>，抓包模块已支持识别</td></tr>
+    </table>
+
+    <h2>附录 B：实验台已覆盖情况对照</h2>
+    <table>
+      <tr><th style="width:190px;">L2 协议</th><th style="width:80px;">现状</th><th>证据</th></tr>
+      <tr><td>LACP / LAG</td><td><span class="st st-yes">✅</span></td><td>双机双线 + 断线倒换 + 在线 LACPDU 逐位拆解：<code>scripts/lacp-failover-lab.sh</code>、<code>scripts/packet_capture.py</code></td></tr>
+      <tr><td>VLAN Access/Trunk/PVID</td><td><span class="st st-yes">✅</span></td><td>VLAN-aware 网桥 + 双交换机模板：<code>scripts/l2-dc-vlan-lab.sh</code></td></tr>
+      <tr><td>FDB / MAC 学习</td><td><span class="st st-yes">✅</span></td><td><code>bridge fdb</code> 可视化，同上</td></tr>
+      <tr><td>VXLAN</td><td><span class="st st-yes">✅</span></td><td>2-Spine×3-Leaf×3-Host Clos，VNI 100，多 VTEP 头端复制：<code>scripts/vxlan-dc-lab.sh</code>、<code>templates/topologies/preset-vxlan-vni100.*</code></td></tr>
+      <tr><td>QinQ 802.1ad</td><td><span class="st st-maybe">🔶</span></td><td>内核可仿真，UI 未做</td></tr>
+      <tr><td>STP/RSTP/MSTP</td><td><span class="st st-maybe">🔶</span></td><td>未集成（内核 bridge 自带单实例 STP）</td></tr>
+      <tr><td>LLDP</td><td><span class="st st-maybe">🔶</span></td><td>抓包已支持识别，未装 <code>lldpd</code> 做邻居发现</td></tr>
+      <tr><td>M-LAG / ICCP</td><td><span class="st st-no">⬜</span></td><td>未覆盖（<a href="iproute2-protocols.html">iproute2-protocols.html</a> 列为高价值扩展方向）</td></tr>
+      <tr><td>MACsec</td><td><span class="st st-no">⬜</span></td><td>未覆盖（需内核 <code>macsec</code> 模块）</td></tr>
+      <tr><td>IGMP Snooping</td><td><span class="st st-no">⬜</span></td><td>未覆盖</td></tr>
+      <tr><td>Storm Control</td><td><span class="st st-no">⬜</span></td><td>未覆盖（可用 <code>tc netem</code> + <code>scripts/traffic-gen.py</code> 间接压测）</td></tr>
+      <tr><td>PFC / ETS / PFC Watchdog</td><td><span class="st st-no">⬜</span></td><td>未覆盖（<code>netns</code> + <code>veth</code> 无真实队列，需 <code>docker-sonic-vs</code> 或真机）</td></tr>
+      <tr><td>EVPN</td><td><span class="st st-no">⬜</span></td><td>未覆盖（规划中：<code>nolearning</code> + FRR BGP EVPN）</td></tr>
+    </table>
+
+    <h2>附录 C：北向管理模型（Phase 3 预留）</h2>
+    <p>自研 L2 协议栈最终要接三条北向通道，本节仅列清单，详细分析见<a href="project-status.html#sec-tasks-1127">状态板 Phase 3 任务</a>：</p>
+    <table>
+      <tr><th style="width:170px;">通道</th><th>L2 相关模型</th></tr>
+      <tr><td>Native YANG</td><td><code>sonic-vlan</code> · <code>sonic-portchannel</code>（仓库已备 <code>src/yang/sonic-portchannel.yang</code>）· <code>sonic-lldp</code> · <code>sonic-stp</code> · <code>sonic-mclag</code>（待拉）</td></tr>
+      <tr><td>OpenConfig YANG</td><td><code>openconfig-lacp</code> · <code>openconfig-interfaces</code> · <code>openconfig-vlan</code> · <code>openconfig-network-instance</code> · <code>openconfig-evpn</code> · <code>openconfig-mclag</code></td></tr>
+      <tr><td>SNMP MIB</td><td>BRIDGE-MIB (RFC 4188) · Q-BRIDGE-MIB (RFC 4363) · IEEE8023-LAG-MIB（<code>dot3adAgg*</code>）· LLDP-MIB · MSTP-MIB</td></tr>
+      <tr><td>gNMI / Telemetry</td><td>经 <code>sonic-mgmt-framework</code>（translib）读写与订阅</td></tr>
+    </table>
+
+    <h2>变更记录</h2>
+    <table>
+      <tr><th style="width:110px;">日期</th><th>改了什么</th></tr>
+      <tr>
+        <td>2026-11-30</td>
+        <td>建页。承接<a href="project-status.html#sec-tasks-1127">状态板 Phase 1</a>「DC-Switch 中主要部署哪些 L2 Protocol 及作用介绍」任务：确立 4 层边界划分、ToR/Leaf/Spine 三角色 × 协议必要性矩阵、A–I 九类协议清单（每项对应本仓库真实文件路径与行号）、协议协作关系（LAG/M-LAG 吃掉 STP、VXLAN 让 STP 退场、CoPP 与 PFC 两条级联失效路径、M-LAG→EVPN MH 演进）、按状态机可复用性分类的自研工作量估算、6 项缺口清单与 P0/P1/P2 优先级分层。<strong>三条读码结论</strong>：① SONiC 无独立 <code>VlanOrch</code>，VLAN 逻辑在 <code>portsorch.cpp</code>；② STP 状态机在外部 <code>stpd</code>（<code>stpmgr.cpp:69</code> <code>stpd_fd</code> + <code>sendMsgStpd()</code>），不在 sonic-swss；③ <code>igmp_snooping</code> 在 swss 与 utilities 中零命中，组播侦听落点待确认。另补 <a href="#sec-i">§3-I 无损以太网/DCB 专节</a>：PFC 802.1Qbb 与 ETS 802.1Qaz 的 SAI 属性链路（<code>portsorch.cpp:2552/2556</code>）、能力探测（<code>port_capabilities.cpp:33-36</code>）、Buffer 水线（<code>buffermgrdyn.cpp</code> → <code>BufferOrch</code>），以及 PFC Watchdog 四类死锁恢复 handler 的模板化设计（<code>pfcwdsworch.cpp:862-865</code>：<code>PfcWdZeroBufferHandler</code> / <code>PfcWdAclHandler</code> / <code>PfcWdLossyHandler</code> / <code>PfcWdDlrHandler</code>）与 <code>PFC_WD</code> / <code>PFC_WD_STATE_TABLE</code> DB 链路。</td>
+      </tr>
+    </table>
+  </section>
+</main>
+</body>
+</html>

@@ -305,9 +305,9 @@
   <!-- Filter & Search -->
   <div class="toolbar">
     <div class="pills" id="catPills">
-      <button class="pill active" data-cat="all">全部资源 (11)</button>
+      <button class="pill active" data-cat="all">全部资源 (12)</button>
       <button class="pill" data-cat="workbench">🛠️ 交互工作台与部署 (2)</button>
-      <button class="pill" data-cat="dev">💻 二次开发与扩展蓝图 (2)</button>
+      <button class="pill" data-cat="dev">💻 二次开发与扩展蓝图 (3)</button>
       <button class="pill" data-cat="arch">🏗️ SONiC 架构与源码 (4)</button>
       <button class="pill" data-cat="lab">📖 实验手册、看板与讲稿 (3)</button>
     </div>
@@ -365,8 +365,31 @@
 
   <!-- 2. 二次开发与平台扩展蓝图 -->
   <div class="cat-section" data-section="dev">
-    <h2 class="cat-head purple">💻 协议栈二次开发与平台扩展蓝图 <span class="cat-sub">从修改 teamd C 代码到规划通用协议守护进程调试台</span></h2>
+    <h2 class="cat-head purple">💻 协议栈二次开发与平台扩展蓝图 <span class="cat-sub">DC 交换机 L2 协议全景、teamd C 代码改造与守护进程调试台规划</span></h2>
     <div class="grid">
+      <article class="card featured" data-cat="dev" data-kw="l2 protocol 二层协议 dc switch 数据中心交换机 tor leaf spine vlan 802.1q qinq 802.1ad stp rstp mstp pvst bpdu guard lldp lacp 802.1ax m-lag iccp evpn multi-homing vxlan macsec 802.1ae storm control copp igmp snooping port isolation pbh fdb mac 学习 自研 工作量 option1 option2 vlanorch stpd stpmgr">
+        <div>
+          <div class="card-top">
+            <h3 class="card-title"><a href="l2-dc-protocols.html">L2 Protocol 在 DC Switch 中介绍</a></h3>
+            <span class="tag tag-dev">协议领域基线</span>
+          </div>
+          <p class="card-desc">回答「自研数据中心交换机软件，L2 协议部分应该包括哪些」：产品视角的协议清单、角色裁剪矩阵与工作量估算，每条落点都对应本仓库真实文件路径与行号。</p>
+          <ul class="card-highlights">
+            <li>4 层边界划分（转发机制 / 协议状态机 / Overlay / 防护可观测）+ ToR·Leaf·Spine 三角色 × 18 项协议必要性矩阵</li>
+            <li>A–H 八类协议清单：VLAN、LAG/M-LAG、STP、LLDP、组播、安全准入、VXLAN/EVPN、OAM，含 P0/P1/P2 优先级与最小可交付顺序</li>
+            <li><strong>三条读码结论</strong>：SONiC 无独立 <code>VlanOrch</code>（逻辑在 <code>portsorch.cpp</code>）· STP 状态机在外部 <code>stpd</code>（<code>stpmgr.cpp</code> 只是配置翻译器）· <code>igmp_snooping</code> 全仓零命中</li>
+            <li>按「状态机可复用性」分类的自研工作量表，直接服务 Option 1 vs Option 2 决策；含 6 项缺口清单与协议协作关系（LAG 吃掉 STP、VXLAN 让 STP 退场、CoPP 防级联失效）</li>
+          </ul>
+        </div>
+        <div class="card-foot">
+          <span class="path-code">docs/l2-dc-protocols.html</span>
+          <div class="links">
+            <a class="btn-link" href="l2-dc-protocols.html">阅读全文</a>
+            <a class="alt-link" href="l2-dc-protocols.md" target="_blank">Markdown</a>
+          </div>
+        </div>
+      </article>
+
       <article class="card" data-cat="dev" data-kw="teamd libteam teamd_runner_lacp.c 二次开发 编译 make install 自定义日志 lgpl 热接管">
         <div>
           <div class="card-top">
@@ -399,6 +422,7 @@
             <li>L2 (VLAN/QinQ/Bridge/MACsec)、L3 (ECMP/PBR/VRF)、隧道 (VXLAN/GENEVE/SRv6/MPLS) 全景矩阵</li>
             <li><code>tc netem</code> 链路损伤与“单纤黑洞静默丢包”压测 LACP 超时边界方案</li>
             <li>守护进程调试四大子系统规划：进程全息看板、一键 <code>gdbserver</code> + CoreDump、三面时间轴、畸形帧注入</li>
+            <li>工具能力视角（本页）↔ 产品需求视角（<a href="l2-dc-protocols.html">L2 Protocol 在 DC Switch 中介绍</a>）互为补充</li>
           </ul>
         </div>
         <div class="card-foot">

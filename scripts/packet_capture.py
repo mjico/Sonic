@@ -23,9 +23,15 @@ import signal
 import socket
 import struct
 import subprocess
+import sys
 import syslog
 import threading
 import time
+
+_THIS_DIR = os.path.dirname(os.path.abspath(__file__))
+if _THIS_DIR not in sys.path:
+    sys.path.insert(0, _THIS_DIR)
+import cmd_logger
 
 SAFE_TOKEN_RE = re.compile(r"^[a-zA-Z0-9_.:@-]+$")
 CAPTURE_DIR = "/tmp/sonic_workbench_pcap"
@@ -924,14 +930,23 @@ class PacketCaptureManager:
         with self.lock:
             if self.proc and self.proc.poll() is not None and self.proc.returncode != 0:
                 err_txt = self._read_stderr_locked()
+                rc_val = self.proc.returncode
                 self.proc = None
+                cmd_logger.log_command(cmd, returncode=rc_val, stderr=err_txt or "启动 tcpdump 失败", category="PCAP")
                 raise ValueError(f"启动 tcpdump 失败（请检查 BPF 过滤语法）：\n{err_txt or '未知错误'}")
 
             sid = self.session_id
+            pid_val = self.proc.pid if self.proc else 0
             self.timer = threading.Timer(duration_sec, self._on_timeout, args=(sid,))
             self.timer.daemon = True
             self.timer.start()
 
+        cmd_logger.log_command(
+            cmd,
+            returncode="BG",
+            stdout=f"后台抓包已启动 (PID={pid_val}, scope={scope}, iface={ifname}, max={max_packets}pkts/{duration_sec}s)",
+            category="PCAP",
+        )
         _emit_cap_log(f">>> [开始抓包] {scope}/{ifname} filter={bpf_filter or 'ALL'} max={max_packets}pkts/{duration_sec}s")
         return {"ok": True, "session_id": self.session_id, "cmd": self.cmd_str}
 
@@ -959,6 +974,12 @@ class PacketCaptureManager:
             cnt = len(self.packets)
             sc, ifn = self.scope, self.ifname
         if was_running:
+            cmd_logger.log_command(
+                f"# 停止抓包 ({sc}/{ifn})",
+                returncode=0,
+                stdout=f"已停止 tcpdump，共捕获 {cnt} 个报文",
+                category="PCAP",
+            )
             _emit_cap_log(f">>> [停止抓包] {sc}/{ifn} 共捕获 {cnt} 个报文")
         return {"ok": True, "running": False, "total_packets": cnt}
 

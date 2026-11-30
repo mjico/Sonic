@@ -44,7 +44,7 @@
   </header>
 
   <section>
-    <p class="note"><a href="index.html"><strong>🏠 总导航主页</strong></a>　<a href="teamd.html">teamd 容器详解</a>　<a href="swss.html">SWSS 详解</a>　<a href="src-overview.html">src 代码结构</a>　<a href="project-status.html">需求与进展</a></p>
+    <p class="note"><a href="index.html"><strong>🏠 总导航主页</strong></a>　<a href="teamd.html">teamd 容器详解</a>　<a href="l2-dc-protocols.html">L2 Protocol 在 DC Switch 中介绍</a>　<a href="swss.html">SWSS 详解</a>　<a href="src-overview.html">src 代码结构</a>　<a href="project-status.html">需求与进展</a></p>
     <div class="warn">
       <strong>先更正前面的错误：<code>teamsyncd</code> 运行在 <code>teamd</code> 容器里，不在 <code>swss</code> 容器里。</strong><br>
       核对依据：<code>sonic-buildimage</code> 的 <code>dockers/docker-teamd/supervisord.conf.common.j2</code> 把 <code>teammgrd</code>、<code>teamsyncd</code>、<code>tlm_teamd</code> 都配在这个容器里由 supervisord 管理；而 <code>swss</code> 容器的模板里没有 <code>teamsyncd</code>。它们只是源码同在 <code>sonic-swss</code> 仓库，部署位置在 <code>teamd</code> 容器。原因见下文第 3 节的 <code>/var/run/teamd</code> 私有目录。

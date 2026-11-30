@@ -13,11 +13,13 @@ import shlex
 import subprocess
 import sys
 import syslog
+import time
 
 _THIS_DIR = os.path.dirname(os.path.abspath(__file__))
 if _THIS_DIR not in sys.path:
     sys.path.insert(0, _THIS_DIR)
 import lab_config
+import cmd_logger
 
 SAFE_NAME_RE = re.compile(r"^[a-zA-Z0-9_.:-]+$")
 _UBUNTU_FAN_MAP_BUG_RE = re.compile(r"fan-map\s*(?:[0-9./:]+\s*)*(?=[,}])")
@@ -114,13 +116,23 @@ def format_cmd(cmd: list[str]) -> str:
     return " ".join(shlex.quote(c) for c in cmd)
 
 
-def run_checked(cmd: list[str], log_list: list[str], timeout: float = 5.0, ignore_err: bool = False) -> str:
+def run_checked(
+    cmd: list[str],
+    log_list: list[str],
+    timeout: float = 5.0,
+    ignore_err: bool = False,
+    category: str = "TOPO",
+) -> str:
     log_list.append(format_cmd(cmd))
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    proc = cmd_logger.run_logged(cmd, category=category, timeout=timeout)
     if proc.returncode != 0 and not ignore_err:
         err = (proc.stderr or proc.stdout or "命令执行失败").strip()
         raise RuntimeError(f"{format_cmd(cmd)} -> {err}")
     return proc.stdout
+
+
+def _run_poll(cmd: list[str], timeout: float = 2.5) -> subprocess.CompletedProcess:
+    return cmd_logger.run_logged(cmd, category="POLL", timeout=timeout, is_poll=True)
 
 
 def get_scope_net_inode(scope: str) -> str:
@@ -1320,12 +1332,48 @@ def run_ping_test(scope: str, target_ip: str, count: int = 3, src_ip: str = "") 
         cmd += ["-I", _check_ip(src_ip)]
     cmd.append(target_ip)
 
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=8)
+    proc = cmd_logger.run_logged(cmd, category="PING", timeout=8)
     return {
         "ok": True,
         "reachable": proc.returncode == 0,
         "cmd": format_cmd(cmd),
         "output": (proc.stdout + ("\n" + proc.stderr if proc.stderr else "")).strip(),
+    }
+
+
+def run_console_cmd(scope: str, raw_cmd: str, timeout: float = 15.0) -> dict:
+    """在指定节点空间 (host / netns:<n> / docker:<c>) 执行自定义控制台命令并完整记录输出到日志"""
+    prefix = scope_prefix(scope)
+    cmd_clean = (raw_cmd or "").strip()
+    if not cmd_clean:
+        raise ValueError("请输入要执行的控制台命令")
+    timeout_clamped = max(1.0, min(float(timeout or 15.0), 60.0))
+
+    full_cmd = prefix + ["bash", "-c", cmd_clean] if prefix else ["bash", "-c", cmd_clean]
+    display_cmd = f"{format_cmd(prefix)} {cmd_clean}".strip() if prefix else cmd_clean
+    emit_topo_log(f">>> [控制台执行] ({scope}) $ {cmd_clean}")
+
+    child_env = os.environ.copy()
+    child_env["_WB_CMD_LOGGED"] = "1"
+    t0 = time.perf_counter()
+    proc = subprocess.run(full_cmd, capture_output=True, text=True, timeout=timeout_clamped, env=child_env)
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+    cmd_logger.log_command(
+        cmd=display_cmd,
+        returncode=proc.returncode,
+        stdout=proc.stdout or "",
+        stderr=proc.stderr or "",
+        duration_ms=elapsed_ms,
+        category=f"CONSOLE:{scope}",
+    )
+    combined = (proc.stdout or "") + (("\n[STDERR]\n" + proc.stderr) if proc.stderr else "")
+    return {
+        "ok": True,
+        "scope": scope,
+        "rc": proc.returncode,
+        "duration_ms": round(elapsed_ms, 1),
+        "cmd": display_cmd,
+        "output": combined.strip() or "(执行完毕，无控制台输出)",
     }
 
 
@@ -1614,7 +1662,7 @@ def _vtysh_exec(ns: str, cli_args: list[str], log_cmds: list[str]) -> str:
     cmd = ["ip", "netns", "exec", ns, "vtysh", "-N", ns]
     for c in cli_args:
         cmd += ["-c", c]
-    return run_checked(cmd, log_cmds, timeout=6.0)
+    return run_checked(cmd, log_cmds, timeout=6.0, category="FRR_VTYSH")
 
 
 def config_frr_ospf(
@@ -2075,6 +2123,9 @@ def run_script_with_trace(script_path: str, arg: str = "setup", timeout: float =
     """运行内置模板脚本 (如实验 A / 二层 VLAN 模板) 并通过 BASH_XTRACEFD + PS4 精准捕获真实执行的创建命令（兼容 root 权限与 2>/dev/null）"""
     import tempfile
 
+    child_env = os.environ.copy()
+    child_env["_WB_CMD_LOGGED"] = "1"
+    t0 = time.perf_counter()
     with tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace") as tf:
         w_fd = tf.fileno()
         wrapper = (
@@ -2089,13 +2140,11 @@ def run_script_with_trace(script_path: str, arg: str = "setup", timeout: float =
             text=True,
             timeout=timeout,
             pass_fds=(w_fd,),
+            env=child_env,
         )
         tf.seek(0)
         trace_raw = tf.read()
-
-    if proc.returncode != 0:
-        err = (proc.stderr or proc.stdout or "模板初始化失败").strip()
-        raise RuntimeError(err[-1500:])
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
 
     traced_cmds: list[str] = []
     net_prefixes = ("ip ", "bridge ", "teamd ", "teamdctl ", "sysctl ", "vtysh ", "modprobe ")
@@ -2116,6 +2165,23 @@ def run_script_with_trace(script_path: str, arg: str = "setup", timeout: float =
         ):
             continue
         traced_cmds.append(c)
+
+    trace_summary = ""
+    if traced_cmds:
+        trace_summary = "[展开执行的底层网络命令]\n" + "\n".join(f"  + {c}" for c in traced_cmds)
+    full_stdout = "\n\n".join(x for x in [(proc.stdout or "").strip(), trace_summary] if x)
+    cmd_logger.log_command(
+        cmd=f"bash {shlex.quote(script_path)} {shlex.quote(arg)}",
+        returncode=proc.returncode,
+        stdout=full_stdout,
+        stderr=proc.stderr or "",
+        duration_ms=elapsed_ms,
+        category="LAB_SCRIPT",
+    )
+
+    if proc.returncode != 0:
+        err = (proc.stderr or proc.stdout or "模板初始化失败").strip()
+        raise RuntimeError(err[-1500:])
 
     return {
         "ok": True,
@@ -2368,7 +2434,23 @@ def load_topology_template(tpl_id: str, clear_first: bool = True, current_ui_sta
         clear_topology(only_nodes=None, auto_backup=(tid != AUTO_BACKUP_ID), ui_state=current_ui_state)
 
     emit_topo_log(f">>> [加载模板] 正在恢复自定义拓扑模板《{meta.get('name', tid)}》...")
-    proc = subprocess.run(["bash", "-c", script_text], capture_output=True, text=True, timeout=45)
+    child_env = os.environ.copy()
+    child_env["_WB_CMD_LOGGED"] = "1"
+    t0 = time.perf_counter()
+    proc = subprocess.run(["bash", "-c", script_text], capture_output=True, text=True, timeout=45, env=child_env)
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+    extracted = extract_script_commands(script_text)
+    cmd_preview = f"# 恢复拓扑模板 {tid}.sh ({meta.get('name', tid)})\n" + "\n".join(extracted[:80])
+    if len(extracted) > 80:
+        cmd_preview += f"\n# ... (共 {len(extracted)} 行)"
+    cmd_logger.log_command(
+        cmd=cmd_preview,
+        returncode=proc.returncode,
+        stdout=proc.stdout or "",
+        stderr=proc.stderr or "",
+        duration_ms=elapsed_ms,
+        category="TPL_LOAD",
+    )
     if proc.returncode != 0:
         err = (proc.stderr or proc.stdout or "脚本执行失败").strip()
         raise RuntimeError(f"模板恢复执行出错:\n{err[-1200:]}")
@@ -2378,7 +2460,7 @@ def load_topology_template(tpl_id: str, clear_first: bool = True, current_ui_sta
         "id": tid,
         "name": meta.get("name", tid),
         "ui_state": meta.get("ui_state") or {},
-        "cmds": extract_script_commands(script_text),
+        "cmds": extracted,
         "output": (proc.stdout or "").strip()[-1500:],
     }
 
