@@ -404,16 +404,11 @@ sudo bash stop-workbench.sh</code></pre>
 
 def adapt_web_py(src_text: str) -> str:
     """将 wsl-syslog-web.py 顶栏和提示中的内部研发文档链接替换为独立教程入口，确保零死链"""
-    old_nav = (
-        '| <a href="/docs/" target="_blank" style="color:#fde68a;text-decoration:none;font-weight:700;">🏠 总导航主页</a> '
-        '· <a href="/docs/iproute2-protocols.html" target="_blank" style="color:#7ee0c6;text-decoration:none;font-weight:600;">协议与调试蓝图</a> '
-        '· <a href="/docs/teamd-dev-guide.html" target="_blank" style="color:#93c5fd;text-decoration:none;">teamd 二次开发教程</a> '
-        '· <a href="/docs/project-status.html" target="_blank" style="color:#93c5fd;text-decoration:none;">进展看板</a>'
-    )
     new_nav = (
         '| <a href="/docs/" target="_blank" style="color:#fde68a;text-decoration:none;font-weight:700;">📖 安装与实操教程</a>'
     )
-    out = src_text.replace(old_nav, new_nav)
+    # 顶栏中间的文档链接会随项目增减，只锚定首尾两个链接
+    out = re.sub(r'\| <a href="/docs/"[^>]*>🏠 总导航主页</a>.*?进展看板</a>', new_nav, src_text, count=1)
     out = out.replace(
         '<a href="/docs/teamd-dev-guide.html#sec-step5" target="_blank" style="color:#1f6feb;font-weight:600;text-decoration:none;font-size:11.5px;">📖 系统原版找回与日志排坑说明</a>',
         '<a href="/docs/#sec-faq" target="_blank" style="color:#1f6feb;font-weight:600;text-decoration:none;font-size:11.5px;">📖 常见问题与排坑说明</a>',
@@ -429,7 +424,7 @@ def adapt_web_py(src_text: str) -> str:
 def adapt_setup_env_sh(src_text: str) -> str:
     """独立便携包无需检查 src/libteam 子模块，也无需安装 C 编译工具链，安装更快更干净"""
     out = src_text.replace(
-        "SONiC LAG/LACP 协议实验与二次开发平台 — 环境诊断报告",
+        "SONiC 协议栈实验与二次开发平台 — 环境诊断报告",
         "通用可视化网络实验工作台 — 环境诊断报告",
     )
     # 精简 apt / dnf 安装列表，去掉重型 C 编译依赖，仅装实验台运行时包

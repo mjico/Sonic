@@ -1,6 +1,6 @@
 # SONiC 协议栈研究、可视化实验工作台与二次开发工程
 
-本工程用于研究 **SONiC 二层聚合（LAG / IEEE 802.3ad LACP）架构**、在本地轻量级环境模拟数据中心二/三层网络拓扑，并基于 `libteam` / `teamd` 进行 **LACP 协议栈源码修改、增量编译、故障倒换测试与在线抓包拆解**。
+本工程用于研究 **SONiC 与 Linux 上的各类网络协议**，不局限于 LAG / LACP：二层的 VLAN、LAG / LACP、M-LAG、STP、LLDP，三层的静态路由 / ECMP、OSPF、BGP，以及 VXLAN / EVPN 等 Overlay 协议都可以在这里研究。工程可以在本地轻量级环境模拟数据中心二/三层网络拓扑，拆解 SONiC 从 CLI、Redis 到 SAI 的协议实现链路，并对开源协议实现做 **源码修改、增量编译、故障倒换测试与在线抓包拆解**。目前完整走通二次开发闭环的是基于 `libteam` / `teamd` 的 LACP（见第 4 节），研究其他协议时可以沿用同样的流程。
 
 工程已完成跨平台去硬编码改造，支持在任意电脑 `git clone` 后运行于 **原生 Linux** 或 **Windows WSL2**，所有环境差异参数统一收敛于根目录配置文件（`lab.env.example` / `lab.env`）。
 
@@ -133,7 +133,9 @@ cp lab.env.example lab.env
 
 ---
 
-## 4. `teamd` / `libteam` 协议栈二次开发工作流
+## 4. 协议栈二次开发工作流（以 `teamd` / `libteam` 为例）
+
+研究其他协议时流程相同：修改对应开源实现的源码，编译后在实验脚本或工作台里验证。
 
 修改 `src/libteam/` 下的 C 源码（例如核心状态机 `src/libteam/teamd/teamd_runner_lacp.c`）后：
 
@@ -192,7 +194,7 @@ Sonic/
 │   └── vxlan-dc-lab.sh          # 2-Spine × 3-Leaf × 3-Host ECMP + VXLAN (VNI 100) 实验脚本
 ├── templates/topologies/        # Web 工作台保存的自定义拓扑模板
 └── src/                         # Git 子模块源码树
-    ├── libteam/                 # 上游 libteam + teamd 协议栈源码（二次开发主战场）
+    ├── libteam/                 # 上游 libteam + teamd 协议栈源码（LACP 二次开发示例）
     ├── sonic-swss/              # teammgrd / teamsyncd / tlm_teamd / orchagent
     ├── sonic-sairedis/          # SAI Redis 序列化与 syncd
     └── sonic-utilities/         # SONiC CLI 工具集

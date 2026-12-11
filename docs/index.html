@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>SONiC LAG/LACP 协议栈研发与通用网络实验平台 — 总导航主页</title>
+  <title>SONiC 协议栈研发与通用网络实验平台 — 总导航主页</title>
   <style>
     :root {
       --navy: #0b2545;
@@ -257,8 +257,8 @@
   <!-- Hero -->
   <div class="hero">
     <div class="hero-left">
-      <h1>SONiC LAG/LACP 协议栈研发与通用网络实验平台</h1>
-      <p>集「可视化二/三层网络拓扑编排 · 在线多协议抓包解码 · SONiC 源码架构拆解 · <code>teamd</code> 协议栈二次开发与守护进程调试」于一体的总导航门户。</p>
+      <h1>SONiC 协议栈研发与通用网络实验平台</h1>
+      <p>集「可视化二/三层网络拓扑编排 · 在线多协议抓包解码 · SONiC 源码架构拆解 · 协议栈二次开发与守护进程调试」于一体的总导航门户，研究对象覆盖 LAG/LACP、M-LAG、STP、LLDP、VXLAN/EVPN、OSPF/BGP 等各类协议。</p>
       <div class="status-bar" id="liveStatusBar">
         <span class="dot offline" id="liveDot"></span>
         <span id="liveStatusText">正在检测本地实验工作台服务状态...</span>
@@ -282,7 +282,7 @@
       <a class="j-step" href="src-overview.html">
         <div class="j-num">STEP 02</div>
         <div class="j-name">吃透 SONiC 架构</div>
-        <div class="j-desc">CLI → Redis → teamd → SAI 全链路拆解</div>
+        <div class="j-desc">CLI → Redis → 协议进程 → SAI 全链路拆解</div>
       </a>
       <a class="j-step workbench-link" href="/">
         <div class="j-num">STEP 03</div>
@@ -291,8 +291,8 @@
       </a>
       <a class="j-step" href="teamd-dev-guide.html">
         <div class="j-num">STEP 04</div>
-        <div class="j-name">teamd 源码二次开发</div>
-        <div class="j-desc">改 C 状态机 → 秒级编译 → 日志验证</div>
+        <div class="j-name">协议源码二次开发</div>
+        <div class="j-desc">以 teamd 为例：改状态机 → 秒级编译 → 日志验证</div>
       </a>
       <a class="j-step" href="iproute2-protocols.html#sec-daemon-debug">
         <div class="j-num">STEP 05</div>
@@ -438,7 +438,7 @@
 
   <!-- 3. SONiC 架构与源码深度拆解 -->
   <div class="cat-section" data-section="arch">
-    <h2 class="cat-head">🏗️ SONiC 架构与源码深度拆解 <span class="cat-sub">理解 SONiC PortChannel 从 CLI 到 Redis 再到 SAI 芯片的全链路设计</span></h2>
+    <h2 class="cat-head">🏗️ SONiC 架构与源码深度拆解 <span class="cat-sub">以 PortChannel 为例，理解 SONiC 协议从 CLI 到 Redis 再到 SAI 芯片的全链路设计</span></h2>
     <div class="grid">
       <article class="card" data-cat="arch" data-kw="src 代码结构 源码 全景 时序图 cli config_db appl_db sai syncd orchagent">
         <div>
@@ -532,7 +532,7 @@
       <article class="card" data-cat="lab" data-kw="需求 计划 进展 状态板 开发日志 变更记录 option 1 option 2 license">
         <div>
           <div class="card-top">
-            <h3 class="card-title"><a href="project-status.html">LAG/LACP 需求、计划与进展看板</a></h3>
+            <h3 class="card-title"><a href="project-status.html">项目需求、计划与进展看板</a></h3>
             <span class="tag tag-doc">项目状态板</span>
           </div>
           <p class="card-desc">对齐 11 月 18 日需求讨论基线，持续追踪协议学习、SONiC 架构拆解、自研路线评估及历次开发日志。</p>
@@ -593,7 +593,7 @@
   </div>
 
   <footer>
-    SONiC LAG/LACP 协议栈研究与通用网络实验平台 · 支持 Windows WSL2 与原生 Linux · 统一配置文件 <code>lab.env</code>
+    SONiC 协议栈研究与通用网络实验平台 · 支持 Windows WSL2 与原生 Linux · 统一配置文件 <code>lab.env</code>
   </footer>
 </main>
 

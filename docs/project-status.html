@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>LAG/LACP 需求、计划与进展</title>
+  <title>项目需求、计划与进展</title>
   <style>
     body { margin: 0; background: #f4f7fb; color: #1c2834; font-family: "Microsoft YaHei", "Segoe UI", sans-serif; line-height: 1.55; }
     main { max-width: 1100px; margin: 0 auto; padding: 28px 20px 64px; }
@@ -37,8 +37,8 @@
 <body>
 <main>
   <header>
-    <h1>LAG/LACP 需求、计划与进展</h1>
-    <p>11 月 18 日讨论落地。基线日期 2026-11-20。这是状态板，不是实验手册。</p>
+    <h1>项目需求、计划与进展</h1>
+    <p>11 月 18 日讨论落地。基线日期 2026-11-20。这是状态板，不是实验手册。研究范围不限于 LAG/LACP，各类协议的需求和进展都记在这里。</p>
   </header>
 
   <section>
@@ -289,6 +289,10 @@
       <tr>
         <td>2026-11-30</td>
         <td>收口 Phase 1「DC-Switch 中主要部署哪些 L2 Protocol 及作用介绍」专项任务，新增专题文档《<a href="l2-dc-protocols.html">L2 Protocol 在 DC Switch 中介绍</a>》（<code>docs/l2-dc-protocols.md</code> + <code>.html</code> 双版本，与全站文档惯例一致）：① 建立 <strong>4 层边界划分</strong>（L2 转发机制 / L2 协议状态机 / L2 over L3 Overlay / L2 防护与可观测），指出第 ② 层才是 Option 1 vs Option 2 的分水岭；② 输出 <strong>ToR·Leaf·Spine 三角色 × 19 项协议必要性矩阵</strong>，得出「按角色裁剪 profile、不存在 L2 协议全集」的架构结论；③ 补齐 <strong>A–I 九类协议清单</strong>（VLAN/QinQ/PVLAN、LAG/M-LAG/EVPN-MH、STP/PVST+/MSTP、LLDP、IGMP Snooping、MACsec/Storm Control/CoPP、VXLAN/EVPN/NVGRE/Geneve、BFD/sFlow/Mirror/TWAMP、PFC/ETS/Buffer/PFC-Watchdog），每项标注标准编号、DC 作用与本仓库真实文件路径行号；④ 新增 <strong>协议协作关系</strong>章节（LAG/M-LAG 吃掉 STP 阻塞口、VXLAN+EVPN 让 STP 退场、CoPP 与 PFC 两条级联失效路径对照、M-LAG→EVPN MH 五维演进动因）；⑤ 新增 <strong>按状态机可复用性 A/B/C/C′/D 五分类的自研工作量估算</strong>与 P0/P1/P2 优先级、最小可交付顺序；⑥ 记录 <strong>三条读码结论</strong>：SONiC 无独立 <code>VlanOrch</code>（VLAN 逻辑在 <code>orchagent/portsorch.cpp</code> 的 <code>addVlanMember</code>/<code>doVlanMemberTask</code>）、STP 协议状态机在外部 <code>stpd</code> 守护进程（<code>cfgmgr/stpmgr.cpp:69</code> <code>stpd_fd</code> + <code>sendMsgStpd()</code>，<code>stpmgrd</code> 仅为配置翻译器，源码不在本仓库四个子模块内）、<code>igmp_snooping</code> 在 <code>sonic-swss</code> 与 <code>sonic-utilities</code> 中零命中（组播侦听落点待查 <code>sonic-buildimage</code> 全树）；⑦ 补充 PFC Watchdog 四类死锁恢复 handler 的模板化设计（<code>orchagent/pfcwdsworch.cpp:862-865</code>：<code>PfcWdZeroBufferHandler</code> / <code>PfcWdAclHandler</code> / <code>PfcWdLossyHandler</code> / <code>PfcWdDlrHandler</code>）与 <code>PFC_WD</code>/<code>PFC_WD_STATE_TABLE</code> DB 链路、告警计数器语义对照表。同步更新关联页面：<a href="index.html">docs/index.html</a>（新增导航卡片，资源计数 11→12、二次开发分类 2→3）、<a href="iproute2-protocols.html">iproute2-protocols.html</a>（顶栏加链 + 第 2 节补充「工具能力视角 ↔ 产品需求视角」分工说明）、<a href="swss.html">swss.html</a> / <a href="src-overview.html">src-overview.html</a> / <a href="teamd.html">teamd.html</a> / <a href="teamd-dev-guide.html">teamd-dev-guide.html</a> / <a href="teamd-container-vs-app.html">teamd-container-vs-app.html</a> 顶栏互链、<a href="../README.md">README.md</a> 文档导航树；第 2.5 节该任务状态由「部分完成」置为「已完成」，第 3 节新增 4 条结论；⑧ 工程易用性与运维加固：在仓库根目录新增跨平台一键启停入口 <code>start-workbench.bat</code> / <code>stop-workbench.bat</code>（Windows 双击自动唤醒 WSL、挂载后台防 60s 空闲休眠保活并打开浏览器）与 <code>start-workbench.sh</code> / <code>stop-workbench.sh</code>（支持 <code>systemd</code> 服务托管自启、<code>--status</code> 探活与 <code>--fg</code> 前台调试），并将控制台命令及输出持久化审计模块 <code>scripts/cmd_logger.py</code>（Tab 9 在线控制台 + <code>logs/console-commands.log</code>）完整合入主干。</td>
+      </tr>
+      <tr>
+        <td>2026-12-11</td>
+        <td>项目定位从 LAG/LACP 扩展为各类协议的研究平台，更新了以下描述：<a href="../README.md">README.md</a>（标题、简介，第 4 节改为「以 <code>teamd</code> / <code>libteam</code> 为例」）、<a href="index.html">docs/index.html</a>（标题、简介、学习路径、页脚）、本看板标题、<code>lab.env.example</code> 与 <code>scripts/setup-env.sh</code> 的抬头（<code>scripts/pack-workbench.py</code> 中的替换串同步更新）、<a href="l2-dc-protocols.html">docs/l2-dc-protocols</a> 中「本项目主线」的说法。LAG/LACP 专题文档内容不变，GitHub 仓库简介同步更新。另修复 <code>scripts/pack-workbench.py</code> 顶栏链接替换失效的问题（11 月 30 日顶栏新增链接后整段匹配不再命中，便携包会带打不开的内部文档链接），并重新生成了便携包。</td>
       </tr>
     </table>
     <p class="warn">下次更新：只改第 2 节对应行的状态、说明、下一步，并在本表加一行日期。不要另开一份进度文档。</p>

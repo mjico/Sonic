@@ -175,7 +175,7 @@
     </ul>
     <p class="warn"><code>PortsOrch</code> 已经是巨型类，VLAN、LAG、Port、Bridge、Gearbox 逻辑全塞在一起。<strong>自研时这是明确的重构点</strong>：把 VlanOrch 独立出来，否则 VLAN 与 LAG 的成员关系变更时序会很难推理。</p>
 
-    <h3 id="sec-b">B. 链路聚合与双活 — <span class="pri p0">P0</span>（本项目主线）</h3>
+    <h3 id="sec-b">B. 链路聚合与双活 — <span class="pri p0">P0</span>（LACP 已在本项目打通）</h3>
     <table>
       <tr><th style="width:170px;">协议</th><th style="width:130px;">标准</th><th>DC 作用</th><th style="width:270px;">本仓库落点</th></tr>
       <tr><td>静态 LAG</td><td>—</td><td>哑对端（部分服务器/存储）</td><td><code>teamd</code> 的 <code>roundrobin</code> / <code>broadcast</code> runner</td></tr>
